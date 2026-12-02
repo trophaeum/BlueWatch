@@ -30,6 +30,9 @@ fifty that do.
 - **Statistics that stay fast.** Hourly overview graphs and an hourly rollup keep the dashboard quick even with thousands of devices.
 - **Automatic CSV export and cleanup.** Old observations are written to one plain CSV file per day and removed from the database. It is off by default.
 - **Runs on small hardware.** Includes stability fixes for the Bluetooth controller on a Raspberry Pi 3.
+- **Drone warning (2.0).** Any drone, whatever its signal, opens a warning box on every page at once, with its position and the pilot's when it sends them.
+- **More radios (2.0).** Wi-Fi ears, several RTL-SDRs and a HackRF at once (receive only), LoRa listener boards for Meshtastic, MeshCore, LoRaWAN and LoRa APRS, and ESP32 ears around the property.
+- **Perimeter and sites (2.0).** Zones for ears around the property with "coming in" alerts, and other places (a cabin, a relative's house) with their own BlueWatch shown on the main one.
 
 Started from [bluehood](https://github.com/dannymcc/bluehood) (MIT licensed, see `CREDITS.md`) but has since diverged into its own project: known/
 unknown device triage, user-defined nested categories with drag-and-drop
@@ -49,20 +52,40 @@ not in the original. See `SPEC.md` for the original design notes and
 
 ## Screenshots
 
+All taken in demo mode (`?demo=1`): names, addresses and messages are made up.
+
 ![Dashboard](screenshots/dashboard.png)
-*Live dashboard: devices seen right now, category sidebar with activity strips, priority alerts, filters and search*
-
-![All devices](screenshots/all-devices.png)
-*All devices: hourly statistics graphs, device types seen, priority alerts and the full filterable device list*
-
-![Radar](screenshots/radar.png)
-*Signal radar: distance from the centre is signal strength, with a live log of arrivals and departures*
-
-![Settings](screenshots/settings.png)
-*Tabbed configuration page: Alerts, Operations, Groups (shown), Classes, Security, WiGLE, Export and more*
+*Dashboard: the day ring (today against a usual day, most seen and alerts per hour), key numbers, filters and the device list; Categories, Sites, Names to watch for and the LoRa chat on the left*
 
 ![Device Details](screenshots/device-detail.png)
-*Per-device detail view, activity heatmaps, presence timeline, signal history, notes, and category assignment*
+*Device Details: live signal second by second, signal history for 24 hours and 7 days, and the device's 30-day ring with weekdays and its routine*
+
+![Drone warning](screenshots/drone-warning.png)
+*Drone warning: opens on every page the moment a drone is heard, with its position, pilot position and ID (`?drone-demo=1` shows this example)*
+
+![Radar](screenshots/radar.png)
+*Radar: distance from the centre is signal strength, with a live log of arrivals and departures*
+
+![Crowd](screenshots/crowd.png)
+*Crowd: estimated people and personal devices over time*
+
+![Mesh](screenshots/mesh.png)
+*Mesh: node radar, the day ring, reception per network, the Meshtastic and MeshCore chats with replies, and the mesh map with links, routes, records and relays*
+
+![RF log](screenshots/rf-log.png)
+*RF log: rtl_433 decodes on 433/868 MHz and the band monitor (noise floor per frequency, jamming alert), the Around the clock ring (cars by tyre sensors, remotes, weather) and weather stations*
+
+![Ears](screenshots/ears.png)
+*Ears: what the extra listeners hear and add to BlueWatch's own radio, per ear and per device type*
+
+![All devices](screenshots/all-devices.png)
+*All devices: search, date range and the full device list*
+
+![Config: Mesh](screenshots/config-mesh.png)
+*Config > Mesh: node name, region and preset*
+
+![Config: Radios](screenshots/config-radios.png)
+*Config > Radios (SDR): every RTL-SDR and HackRF with its job*
 
 ## Why?
 
@@ -103,7 +126,7 @@ BlueWatch is a Bluetooth scanner that:
 - Also lists devices announcing themselves on your local network (printers, TVs, speakers, computers, smart-home hubs) with their own name and model. Turn off with `BLUEWATCH_MDNS=0`
 - **Crowd**: roughly how many people are around, counted from the phones BlueWatch hears, through the day and against what is usual for the time. Totals only. See [Crowd](#crowd)
 - **Wi-Fi ears (optional)**: with a second, monitor-mode Wi-Fi adapter, BlueWatch also recognises Axon/Flock camera networks, WiFi Pineapples, ESP deauthers, Pwnagotchis and Remote ID drones, and alerts on deauthentication floods and evil twins. See [Wi-Fi Ears](#wi-fi-ears)
-- **Sub-GHz (optional)**: with an RTL-SDR and `rtl_433` installed, weather stations, tyre sensors, remotes and utility meters on 433/868 MHz show up too (the RF log page). A band monitor there tracks the noise floor of each frequency and alerts when it stays far above normal, which is what a car-key or alarm jammer looks like (Config > Alerts > Radio Alerts)
+- **Sub-GHz (optional)**: with an RTL-SDR and `rtl_433` installed, weather stations, tyre sensors, remotes and utility meters on 433/868 MHz show up too (the RF log page). A band monitor there tracks the noise floor of each frequency and alerts when it stays far above normal, which is what a car-key or alarm jammer looks like (Config > Alerts > Radio Alerts). An "Around the clock" ring there shows everything heard by hour: cars passing (from their tyre sensors, with the cars that come back on other days), remote and doorbell presses at their minute, weather and other sensors. Weather stations get their own box there: temperature, humidity and the like, a day ring by hour and 24 h / 7 day charts
 - **Remote ears**: extra passive listeners around the house (Home Assistant Bluetooth proxies or a spare Pi) report what they hear, and Device Details shows which room a device is nearest to. See [Remote Ears](#remote-ears)
 
 ### Device Management
@@ -131,6 +154,8 @@ BlueWatch is a Bluetooth scanner that:
 - Notify when watched devices return
 - Notify when watched devices leave
 - Possible RF jamming on 433/868 MHz (with an RTL-SDR)
+- Any drone, whatever its signal (Remote ID over Bluetooth or Wi-Fi, DJI DroneID, drone makers' address blocks, RC links), with its position and pilot position when it sends them, and one more alert when three or more new drones show up within 10 minutes
+- Names you watch for, on Bluetooth names and Wi-Fi network names (Config > Alerts > Drones and Names): plain text matches the start of a name, `*` and `?` a whole name
 - Configurable thresholds for arrival/departure
 
 ### Operations
@@ -410,6 +435,97 @@ BlueWatch can send push notifications via [ntfy.sh](https://ntfy.sh), a free, op
    - Watched device returns (after being absent)
    - Watched device leaves (not seen for X minutes)
 
+## Mesh
+
+The Mesh page shows the public Meshtastic and MeshCore channels side by side,
+heard by your own node (Meshtastic or MeshCore companion over USB or Wi-Fi) or
+by a LoRa listener board (`bluewatch-lora` firmware for the Heltec V3).
+Direct messages and private channels are never logged.
+
+Below the chats, the **mesh map** puts the nodes on an OpenStreetMap map with
+the radio links heard between them (relays, MeshCore flood paths, Meshtastic
+neighbour lists), draws a MeshCore message's way through the repeaters, and
+has a network graph, coverage by direction, trails of nodes that move,
+favourites, cold nodes, records (farthest node, longest link), the busiest
+relays, and push alerts for new and returning nodes plus an RSS feed. Only the
+map tiles are fetched from the internet; nothing is sent over the air for it.
+
+The **node radar** at the top places every mesh node your node or a LoRa
+listener board picks up by distance and bearing from you, with a list beside
+it: name, network, role (router, repeater, room server, ...), hops (0 = heard
+directly), signal and when it was last heard. Every
+Meshtastic packet names its sender; names, role and position come from node
+info on the default channels. A MeshCore node shows up when it sends an
+advert, and only when the advert's Ed25519 signature checks out. Packets that
+came over the internet (MQTT) are left out.
+
+**Replies (and a MeshCore advert, when you press Send advert) are the only things BlueWatch ever transmits**, and only when you
+press Send: one short message on a public channel, built and encrypted here and
+sent by your LoRa listener board (its own LoRa chip, firmware 0.3 or newer) or
+else your own node. At most one message every 5 seconds and 10 % airtime per
+hour, and the board itself refuses anything but a mesh packet on the mesh's own
+frequency.
+
+**Config > Mesh** sets the node name, the region (Europe, USA/Canada,
+Australia/NZ, or your own frequencies) and the Meshtastic preset; frequencies
+are worked out as the Meshtastic firmware does, and LoRa boards on USB get them
+pushed automatically. The sidebar's LoRa chat shows the latest messages, LoRa
+APRS beacons and LoRaWAN operators.
+
+## Radios (SDR)
+
+**Config > Radios (SDR)** lists every RTL-SDR and HackRF on USB, and each one
+gets a job:
+
+| Job | What it does |
+|---|---|
+| rtl_433 | Decodes 433/868 MHz sensors on the frequencies set below it (the classic setup) |
+| rtl_433 on 868 MHz | Parks a second radio on 868 MHz (meters, alarms) so neither has to hop |
+
+Receive only: every SDR process is built by one function that only accepts
+receive tools (`rtl_433`, `hackrf_info`), so the HackRF's
+transmit tool is never started. A HackRF needs `sudo apt install hackrf
+soapysdr-module-hackrf`.
+
+## Perimeter
+
+Put ears around the property (garage, barn, gate; the
+[ESP32 ear firmware](#esp32-ears) or Home Assistant proxies) and give each a
+zone and a ring in **Config > Ears**: outer (edge of the property) or inner
+(near the house). BlueWatch's own radio is the inner zone "House". Alerts:
+
+- **Coming in**: heard by an outer ear and then within 5 minutes by an inner one.
+- **Night visitor**: a never-seen device by an outer ear in the quiet hours. By default BlueWatch learns them from the place itself (the quietest stretch of the last 14 days, 4-9 hours, else 23-06); they can also be set by hand.
+
+Categorized and watched devices are expected and never alert.
+
+## Sites
+
+A cabin, a workshop or a relative's house can run its own BlueWatch. In
+**Config > Sites**, give each one a name and a site token, and list them on
+your main BlueWatch with their address. The main one polls each site every
+minute and shows its devices today, open alerts and drones in the sidebar;
+drones at a site open the drone warning there too. Each site keeps its own
+devices and alerts. Connect sites over a VPN (Tailscale, WireGuard), never an
+open port; an `https://` site is verified, or pinned by its certificate
+fingerprint when it is self-signed.
+
+## HTTPS
+
+**Config > Security > HTTPS** serves the dashboard over HTTPS on its own port
+(8443 by default), beside plain HTTP, which the CYD display, ears and Home
+Assistant keep using. Choose a self-signed certificate (download it and mark
+it trusted on your phone or PC) or paste your own (Let's Encrypt with your own
+domain, `tailscale cert`, your own CA). Browsers only allow desktop drone
+alerts over HTTPS.
+
+## Never store
+
+**Config > Operations > Never store** lists addresses BlueWatch must never
+record: your own phones, a neighbour who asked, a whole maker's address block
+(first 3-5 bytes). A listed device is not written, not shown and never alerts,
+and stored matches can be deleted.
+
 ## Remote Ears
 
 One radio only hears so far. An *ear* is another passive listener that
@@ -419,6 +535,10 @@ loudest. In practice, that tells you which room it is in.
 
 1. In **Config > Ears**, give the ear a name and create a token. The token is
    shown once. BlueWatch only keeps a fingerprint of it.
+
+<a id="esp32-ears"></a>An ESP32, ESP32-S3 or ESP32-C3 board can be an ear on
+its own with the `bluewatch-ears-esp32` firmware (passive scan; set Wi-Fi, the
+BlueWatch address, the token and a name over USB serial).
 2. Connect a listener:
    - **Home Assistant**: install the *BlueWatch Ears* integration and enter
      your BlueWatch address and the token. Every Bluetooth adapter and ESPHome
@@ -481,10 +601,12 @@ matches become devices (radio "wifi" in Device Details):
 
 | Match | Type |
 |---|---|
-| Axon body camera networks (`AB2-`, `AB3-`, `AB4-`, `AXON-`), Flock setup networks, EZVIZ camera setup networks (`EZVIZ_`), DJI Osmo camera networks (`osmo_`); the makers' own address blocks of Flock, Axon, WatchGuard and Digital Ally (body cams), ShotSpotter (gunshot sensors), Arlo, Blink and i-PRO | Camera |
-| Address blocks of DJI, Skydio and Parrot | Drone |
-| Luxottica's address block (Ray-Ban/Oakley Meta) | Smart Glasses |
+| Axon body camera networks (`AB2-`, `AB3-`, `AB4-`, `AXON-`), Flock setup networks, EZVIZ camera setup networks (`EZVIZ_`), DJI Osmo camera networks (`osmo_`); the makers' own address blocks of Flock, Axon, WatchGuard and Digital Ally (body cams), ShotSpotter (gunshot sensors), Arlo, Blink, i-PRO, Wyze, SimpliSafe, Avigilon, Axis, FLIR, GeoVision, Hanwha Vision, March Networks, Mobotix and Sunell; hidden / mini camera setup networks (the camera UID as name, `ABCD-123456-ABCDE`, and LookCam, HDWifiCam, YCC365, Sricam, Yoosee, Zosi, V380 prefixes); thermal optics (`HIKMICRO_`, Pulsar Stream Vision names) | Camera |
+| Address blocks of DJI, Skydio and Parrot; TBS Crossfire RC networks; drones' own networks (DJI Mavic, Mini, Spark, Tello, Phantom; Parrot Bebop, AR.Drone; 3DR Solo; Syma, Propel and more) | Drone |
+| Address blocks of Luxottica (Ray-Ban/Oakley Meta), Rokid and Vuzix | Smart Glasses |
 | Icom IC-705 in access point mode (`IC-705`) | Two-way Radio |
+| Dashcam networks (VIOFO, BlackVue, 70mai, Thinkware, Nextbase, Vantrue, Rove, Redtiger) and the address blocks of BlackVue, 70mai and Thinkware; fleet cameras (Lytx, Samsara); in-vehicle routers (Cradlepoint, Sierra AirLink: patrol cars, but also buses and ambulances); car hotspots (BMW, Mercedes, GM, Nissan, CarLink); IOSiX truck loggers | Vehicle |
+| Sonos address blocks; Google Home in setup (`GoogleHome1234`) | Speaker |
 | WiFi Pineapple (`Pineapple_`), ESP deauther (`pwned`), Pwnagotchi (its self-announcing beacon, with name and handshake count) | Wi-Fi Attack Tool |
 | Remote ID beacons (ASTM F3411 over Wi-Fi), decoded like the Bluetooth ones; French Direct Remote ID (position, height above takeoff, speed, course, takeoff point); DJI's older DroneID beacon; ExpressLRS setup networks | Drone |
 
@@ -520,6 +642,19 @@ No adapter yet? `--wifi-pcap capture.pcap` replays a radiotap capture (for
 example from `tcpdump -i wlan1mon -w capture.pcap`) through the same
 recognition.
 
+## LoRaWAN Operators
+
+With the bluewatch-lora listener firmware (Heltec V3, separate project,
+receive only) set to `preset lorawan` or `hop all`, BlueWatch names the
+LoRaWAN networks around you: every LoRaWAN data frame starts with the
+device address in the clear, and the front of that address belongs to one
+operator in the LoRa Alliance's NetID allocation table ("The Things
+Network", "Netmore", "Lyse" and about 170 more). Each operator becomes one
+device (type Network, radio "lora") with how many of its devices were heard
+in the last hour. The payload is encrypted and never touched; join frames
+and private NetIDs are skipped. The listener hears EU868 channel 1 at SF7,
+so it catches a share of the traffic, not all of it.
+
 ## Data Storage
 
 Data is stored in `~/.local/share/bluewatch/bluewatch.db` (SQLite).
@@ -539,6 +674,18 @@ BlueWatch classifies devices using multiple signals (in priority order):
 1. **BLE Service UUIDs** - Most accurate (Heart Rate = wearable, A2DP = audio, etc.)
 2. **Device name patterns** - "iPhone", "Galaxy", "AirPods", etc.
 3. **Vendor OUI lookup** - Apple, Samsung, Bose, etc.
+
+Every automatic class gets a **confidence grade**, shown on Device Details (with what decided it) and as a small square next to the class in the device list (green high, amber medium, red low):
+
+| Grade | Means | Examples |
+|---|---|---|
+| High | An ID registered to the maker, or an exact protocol | Drone Remote ID, AirTag / Find My, Flipper Zero, Fast Pair model, rtl_433 decodes |
+| Medium | A product name, a maker with many products, or a shared service | "Skydio 2", a smart-lock maker's company ID, Heart Rate service |
+| Low | A word in the name, a generic module or company ID, a guess | "iPhone" in a name, HC-05 serial module, vendor name only |
+
+The grade can be set by hand in Device Details (the Confidence dropdown: High, Medium, Low, or Auto to go back to the classifier's grade).
+
+Config > Alerts > **Minimum Confidence** keeps weak matches from raising type alerts. Drones and classes set by hand always alert, unless their confidence was set by hand: then that grade decides.
 
 ### Randomized MACs
 

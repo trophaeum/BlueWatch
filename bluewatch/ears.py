@@ -20,6 +20,8 @@ The wire format (v1) is deliberately small:
                 "m": {"76": "<hex>"}, "u": ["180f", "<uuid>"],
                 "s": {"fe2c": "<hex>"}}]}
 
+An ear may add `"wifi_rssi": -67`, its own Wi-Fi signal, shown with the ear.
+
 `at` and `sent` are both read from the ear's own clock, so the age of an
 observation is `sent - at` and a skewed ear clock does not matter.
 """
@@ -33,6 +35,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import livesignal
 from .scanner import ScannedDevice
 
 PROTOCOL_VERSION = 1
@@ -48,6 +51,40 @@ MAX_MAP_ENTRIES = 8
 MAX_UUIDS = 24
 MAX_PAYLOAD_BYTES = 255         # one manufacturer/service-data blob
 ONLINE_SECONDS = 90             # an ear with no batch for this long is "quiet"
+# Calibration: dB added to what a listener hears before "nearest ear" is
+# picked, so an amplified ear and a plain one compare fairly. Per ear ("")
+# and per listener (a Home Assistant proxy by name). Idea from Scarecrow's
+# per-node RSSI offset (anubisdarkwatch/Scarecrow, CC BY 4.0); own code.
+OFFSET_LIMIT_DB = 30
+
+
+def parse_offsets(value) -> dict[str, float]:
+    """A stored or posted offsets map -> {listener or "": dB}, clamped and
+    without zeros. Takes a dict or its JSON text; anything else is {}."""
+    import json
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    out: dict[str, float] = {}
+    for k, v in list(value.items())[:64]:
+        if not isinstance(k, str) or len(k) > 60 or isinstance(v, bool):
+            continue
+        try:
+            v = round(max(-OFFSET_LIMIT_DB, min(OFFSET_LIMIT_DB, float(v))), 1)
+        except (TypeError, ValueError):
+            continue
+        if v:
+            out[k] = v
+    return out
+
+
+def offset_for(offsets: dict[str, float], listener: str) -> float:
+    """The ear's own offset plus the listener's."""
+    return offsets.get("", 0.0) + (offsets.get(listener, 0.0) if listener else 0.0)
 
 _MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -235,6 +272,7 @@ class EarHub:
                 row[2] = max(row[2], h.rssi)
                 row[3] += 1
             self._live.setdefault(h.mac, {})[(ear_id, h.listener)] = (seen_at, h.rssi)
+            livesignal.LIVE.note(h.mac, h.rssi, f"ear:{ear_id}:{h.listener}", seen_at)
 
     def drain(self) -> tuple[list[ScannedDevice], list[tuple]]:
         """Hand over everything heard since the last call: one ScannedDevice
@@ -278,6 +316,13 @@ class EarHub:
         out.sort(key=lambda r: (r["seconds_ago"] > 60, -r["rssi"]))
         return out
 
+    def note_wifi(self, ear_id: int, rssi) -> None:
+        """The ear's own Wi-Fi signal (optional "wifi_rssi" in a batch)."""
+        if isinstance(rssi, (int, float)) and not isinstance(rssi, bool) and -127 <= rssi < 0:
+            stats = self._ear_stats.get(ear_id)
+            if stats is not None:
+                stats["wifi_rssi"] = int(rssi)
+
     def ear_status(self, ear_id: int) -> dict:
         now = time.monotonic()
         stats = self._ear_stats.get(ear_id)
@@ -290,7 +335,8 @@ class EarHub:
         )
         since = now - stats["last"]
         return {"online": since <= ONLINE_SECONDS, "seconds_since": round(since),
-                "listeners": listeners, "heard_since_start": stats["heard"]}
+                "listeners": listeners, "heard_since_start": stats["heard"],
+                "wifi_rssi": stats.get("wifi_rssi")}
 
     def forget_ear(self, ear_id: int) -> None:
         self._ear_stats.pop(ear_id, None)

@@ -121,13 +121,35 @@ def _binary_available() -> bool:
     return shutil.which("rtl_433") is not None
 
 
+def _printable(value, limit: int = 48) -> Optional[str]:
+    """A decoded field as plain text: control characters dropped, length
+    capped. A garbled decode can carry anything (idea from Kismet's rtl_433
+    guards, Nov 2026)."""
+    if value is None or isinstance(value, (dict, list)):
+        return None
+    text = "".join(ch for ch in str(value) if ch.isprintable()).strip()[:limit]
+    return text or None
+
+
+def level(data: dict, field: str = "rssi") -> Optional[float]:
+    """rtl_433's -M level values within sane bounds, else None. rssi and
+    noise are dB below full scale (-100..0), snr is dB (0..80). A string,
+    NaN or out-of-range value from a bad decode is dropped rather than
+    stored (idea from Kismet, Nov 2026)."""
+    v = data.get(field)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        return None
+    lo, hi = (0.0, 80.0) if field == "snr" else (-100.0, 0.0)
+    return round(float(v), 1) if lo <= v <= hi else None
+
+
 def _device_key(data: dict) -> Optional[str]:
     """A stable per-device identifier from rtl_433's decoded fields. Most
     protocols carry an `id`; a few only have `channel`. No both -> no
     stable identity, skip it rather than guessing (a random confidence
     field or the raw hex payload changes checksum-only bits reading to
     reading and would create a new "device" almost every time)."""
-    model = data.get("model")
+    model = _printable(data.get("model"))
     if not model:
         return None
     ident = data.get("id")
@@ -135,6 +157,7 @@ def _device_key(data: dict) -> Optional[str]:
         ident = data.get("ERTSerialNumber")  # ERT IDM meters have no id
     if ident is None:
         ident = data.get("channel")
+    ident = _printable(ident, 24)
     if ident is None:
         return None
     return f"RF:{model}:{ident}"
@@ -144,8 +167,14 @@ class Rtl433Scanner:
     """Runs `rtl_433 -F json`, hopping between RTL433_FREQUENCIES, and
     yields decoded devices. One instance per daemon; receive-only."""
 
-    def __init__(self) -> None:
+    def __init__(self, device_arg: Optional[str] = None, band_monitor: bool = True, name: str = "") -> None:
         self._proc: Optional[asyncio.subprocess.Process] = None
+        # rtl_433 -d: an RTL-SDR index or :serial, or a SoapySDR query
+        # ("driver=hackrf"); None = rtl_433's own default (first RTL-SDR).
+        self.device_arg = device_arg
+        # Only one scanner feeds the shared band monitor (rfband.BAND).
+        self.band_monitor = band_monitor
+        self.name = name
 
     async def start(self, frequencies: Optional[list[str]] = None, meters: Optional[str] = None) -> bool:
         if not _binary_available():
@@ -156,8 +185,12 @@ class Rtl433Scanner:
         # rtl_433 reports no signal strength at all (issue #8).
         # -F log -v -M noise puts rtl_433's own retune and noise-floor lines
         # on stdout next to the JSON, for the band monitor (rfband.py).
+        from .sdr import rx_command
         args = ["rtl_433", "-F", "json", "-F", "log", "-v", "-M", "level",
                 "-M", f"noise:{rfband.NOISE_INTERVAL_SECONDS}", "-s", sample_rate]
+        if self.device_arg:
+            args += ["-d", self.device_arg]
+        args = rx_command(args)
         for freq in freqs:
             args += ["-f", freq]
         if len(freqs) > 1:
@@ -181,8 +214,9 @@ class Rtl433Scanner:
             logger.info(f"rtl_433 exited immediately (no RTL-SDR plugged in?): {stderr.strip()[-300:]}")
             self._proc = None
             return False
-        logger.info(f"Sub-GHz (rtl_433) discovery started on {', '.join(freqs)}")
-        rfband.BAND.set_plan(freqs)
+        logger.info(f"Sub-GHz (rtl_433{' ' + self.name if self.name else ''}) discovery started on {', '.join(freqs)}")
+        if self.band_monitor:
+            rfband.BAND.set_plan(freqs)
         asyncio.create_task(self._drain_stderr())
         return True
 
@@ -214,7 +248,8 @@ class Rtl433Scanner:
                 break  # process ended
             now = datetime.now()
             if not line.lstrip().startswith(b"{"):
-                rfband.BAND.log_line(line.decode(errors="replace"), now)
+                if self.band_monitor:
+                    rfband.BAND.log_line(line.decode(errors="replace"), now)
                 continue
             try:
                 data = json.loads(line)
@@ -222,23 +257,24 @@ class Rtl433Scanner:
                 continue
             if not isinstance(data, dict):
                 continue
-            if data.get("model"):
+            if data.get("model") and self.band_monitor:
                 rfband.BAND.decode(data.get("freq"), now)
             key = _device_key(data)
             if not key:
                 continue
-            model = data.get("model", "RF device")
+            model = _printable(data.get("model")) or "RF device"
             out.append(Rtl433Device(
                 key=key,
                 label=model,
                 model=model,
-                rssi=data.get("rssi"),
+                rssi=level(data),
                 raw=meter_safe(data),
             ))
         return out
 
     async def stop(self) -> None:
-        rfband.BAND.stopped()
+        if self.band_monitor:
+            rfband.BAND.stopped()
         if self._proc and self._proc.returncode is None:
             self._proc.terminate()
             try:

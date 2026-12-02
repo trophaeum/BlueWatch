@@ -15,6 +15,7 @@ testable without hardware.
 from __future__ import annotations
 
 import json
+import re
 import struct
 import time
 import zlib
@@ -29,12 +30,17 @@ SUBTYPE_PROBE_REQ = 4
 SUBTYPE_PROBE_RESP = 5
 SUBTYPE_BEACON = 8
 SUBTYPE_DISASSOC = 10
+SUBTYPE_AUTH = 11
 SUBTYPE_DEAUTH = 12
+SUBTYPE_ACTION = 13
 # Not an 802.11 subtype: a data frame carrying an EAPOL-Key message.
 SUBTYPE_EAPOL = 0x100
 
 IE_SSID = 0
 IE_DS_PARAMS = 3
+IE_CSA = 37
+IE_QUIET = 40
+IE_EXT_CSA = 60
 IE_RSN = 48
 IE_INTERWORKING = 107
 IE_PWNAGOTCHI = 222
@@ -63,10 +69,70 @@ SSID_PREFIXES = (
     # Fieldwatch catalog 112-113: a DJI Osmo camera's own network, and an
     # Icom IC-705 transceiver in access point mode.
     ("osmo_", "osmo-ssid", "DJI Osmo camera network"),
+    # Fieldwatch catalog 114: thermal optic, truck logger, RC link, car hotspots.
+    ("hikmicro_", "optic-ssid", "HIKMICRO thermal optic"),
+    ("iosix eld", "eld-ssid", "IOSiX ELD truck logger"),
+    ("tbs_xf_ap_", "rc-ssid", "TBS Crossfire RC link"),
+    ("direct-bmw", "car-ssid", "BMW car"),
+    ("mb hotspot", "car-ssid", "Mercedes MBUX hotspot"),
+    ("carlink_", "car-ssid", "CarLink adapter"),
+    ("my rogue", "car-ssid", "Nissan Rogue hotspot"),
+    # SquachWatch-CYD v1.50: a dashcam's own network for its phone app, and
+    # cheap hidden / mini cameras waiting in setup mode, by their app's prefix.
+    ("viofo", "dashcam-ssid", "VIOFO dashcam"),
+    ("blackvue", "dashcam-ssid", "BlackVue dashcam"), ("70mai_", "dashcam-ssid", "70mai dashcam"),
+    ("thinkware", "dashcam-ssid", "Thinkware dashcam"), ("nextbase ", "dashcam-ssid", "Nextbase dashcam"),
+    ("rove_r", "dashcam-ssid", "Rove dashcam"), ("redtiger_", "dashcam-ssid", "Redtiger dashcam"),
+    ("redtiger-", "dashcam-ssid", "Redtiger dashcam"),
+    ("dgk-", "hidden-cam-ssid", "HDWifiCam camera"), ("accq-", "hidden-cam-ssid", "LookCam camera"),
+    ("bccq-", "hidden-cam-ssid", "LookCam camera"), ("xccq-", "hidden-cam-ssid", "LookCam camera"),
+    ("hcam-", "hidden-cam-ssid", "TinyCam camera"), ("cloudcam_", "hidden-cam-ssid", "YCC365 camera"),
+    ("meye_", "hidden-cam-ssid", "Sricam camera"), ("gw_ipc", "hidden-cam-ssid", "Yoosee camera"),
+    ("ipc_ap_", "hidden-cam-ssid", "Zosi camera"),
+    # Drones' own networks (Kismet kismet_uav.conf, GPL-2: names as facts)
+    ("propel ", "drone-ssid", "Propel drone"), ("sky rider", "drone-ssid", "Propel Sky Rider"),
+    ("360 flight-", "drone-ssid", "360 Flight drone"), ("360-l flight-", "drone-ssid", "360 Flight drone"),
+    ("sololink_", "drone-ssid", "3DR Solo"), ("phantom3_", "drone-ssid", "DJI Phantom 3"),
+    ("mavic_", "drone-ssid", "DJI Mavic"), ("mavic-", "drone-ssid", "DJI Mavic"), ("dji-mavic", "drone-ssid", "DJI Mavic"),
+    ("dji-mini", "drone-ssid", "DJI Mini"), ("spark-", "drone-ssid", "DJI Spark"), ("tello", "drone-ssid", "DJI Tello"),
+    ("yd_ufo", "drone-ssid", "Attop UFO drone"), ("yd-ufo", "drone-ssid", "Attop UFO drone"),
+    ("xbm-720p-", "drone-ssid", "XBM drone"), ("bebopdrone", "drone-ssid", "Parrot Bebop"), ("bebop2", "drone-ssid", "Parrot Bebop 2"),
+    ("jumpingsumo-", "drone-ssid", "Parrot Jumping Sumo"), ("ardrone", "drone-ssid", "Parrot AR.Drone"),
+    ("skycontroller", "drone-ssid", "Parrot SkyController"),
+    # Fieldwatch catalogs 115-118: toy drones, car hotspots and tuners, setup
+    # networks (only on while pairing), ISP gateways and shop networks.
+    ("wifi_ufo", "drone-ssid", "Toy camera drone"), ("fly-ufo-", "drone-ssid", "Toy camera drone"),
+    ("ezlynk", "car-ssid", "EZ Lynk vehicle tuner"), ("kia_", "car-ssid", "Kia hotspot"),
+    ("motive ", "car-ssid", "Motive truck hotspot"), ("motive_", "car-ssid", "Motive truck hotspot"),
+    ("keeptruckin", "car-ssid", "Motive truck hotspot"),
+    ("udm setup", "router-ssid", "UniFi Dream Machine in setup"),
+    ("net_ac_", "smart-setup-ssid", "Midea air conditioner in setup"),
+    ("hughesnet", "router-ssid", "HughesNet satellite gateway"), ("hns_", "router-ssid", "HughesNet satellite gateway"),
+    ("ubee", "router-ssid", "Ubee cable gateway"), ("sonicwall", "router-ssid", "SonicWall access point"),
+    ("myoptimum", "router-ssid", "Optimum gateway"), ("myaltice", "router-ssid", "Optimum gateway"),
+    ("optimumwifi", "router-ssid", "Optimum Wi-Fi"),
+)
+# Whole-name shapes, case-sensitive as the devices send them.
+SSID_PATTERNS = (
+    # CS2/PPPP camera apps name the hotspot after the camera UID, ABCD-123456-ABCDE
+    (re.compile(r'^[A-Z]{3,4}-\d{6}-[A-Z]{5}$'), "hidden-cam-ssid", "P2P camera (UID as network name)"),
+    (re.compile(r'^MV\d{6,}$'), "hidden-cam-ssid", "V380 camera"),
+    (re.compile(r'_VANTRUE_'), "dashcam-ssid", "Vantrue dashcam"),
+    (re.compile(r'^GoogleHome\d{4}$'), "speaker-ssid", "Google Home speaker in setup"),
+    (re.compile(r'^FPV_WIFI__[0-9A-F]{4}$'), "drone-ssid", "Syma FPV drone"),
+    (re.compile(r'^GMC.{4}$'), "car-ssid", "GM hotspot"),
+    (re.compile(r'^SmartLife[-_].{4}$'), "smart-setup-ssid", "Tuya / Smart Life device in setup"),
+    (re.compile(r'_TOAST$'), "router-ssid", "Toast point-of-sale network"),
+    # Peplink's factory network name (Peplink forum, via the Scrying Glass SD card)
+    (re.compile(r'^PEPWAVE_[0-9A-F]{4}$'), "fleet-router-ssid", "Peplink router (vehicles, buses, sites)"),
+    # Pulsar thermal / night-vision optics (Stream Vision app), Fieldwatch catalog 114
+    (re.compile(r'^((Accolade 2 LRF|Axion2?|Digex|Forward F|Helion2?|Krypton2?|Merger|Talion|Telos|Thermion2?|ThermionDuo)_.{4}|(Oryx|Symbion)_.+)$'),
+     "optic-ssid", "Pulsar thermal optic"),
 )
 # A provisioned Flock camera's bare network name (Flock-You), exact.
 SSID_EXACT = {"flock": ("flock-ssid", "Flock camera network"),
-              "ic-705": ("radio-ssid", "Icom IC-705 network")}
+              "ic-705": ("radio-ssid", "Icom IC-705 network"),
+              "porkchop": ("porkchop", "M5Porkchop")}
 
 # Address blocks that name the maker. Generic module vendors (Liteon,
 # Espressif, ...) that Flock also uses are not here: alone they would flag
@@ -84,6 +150,34 @@ OUI_TAGS = {
     "3C:A0:70": ("camera-oui", "Blink"), "70:AD:43": ("camera-oui", "Blink"), "74:13:48": ("camera-oui", "Blink"),
     "74:AB:93": ("camera-oui", "Blink"), "C8:19:D8": ("camera-oui", "Blink"), "F0:74:C1": ("camera-oui", "Blink"),
     "D4:2D:C5": ("camera-oui", "i-PRO"),
+    # SquachWatch-CYD v1.50 (IEEE MA-L, Nov 2026): newer Wyze blocks,
+    # SimpliSafe, dashcam makers' own blocks, fleet cameras in vans and
+    # trucks, and the in-vehicle routers in patrol cars (also buses and
+    # ambulances, so a weak hint), Rokid / Vuzix glasses and Sonos speakers.
+    "F0:C8:8B": ("camera-oui", "Wyze"), "80:48:2C": ("camera-oui", "Wyze"),
+    "F8:51:28": ("camera-oui", "SimpliSafe"),
+    # Security / CCTV camera makers' own blocks (AirHound builtin pack, MIT)
+    "70:1A:D5": ("camera-oui", "Avigilon"),
+    "00:40:8C": ("camera-oui", "Axis"), "AC:CC:8E": ("camera-oui", "Axis"), "B8:A4:4F": ("camera-oui", "Axis"),
+    "E8:27:25": ("camera-oui", "Axis"),
+    "00:40:7F": ("camera-oui", "FLIR"), "00:1B:D8": ("camera-oui", "FLIR"), "00:13:56": ("camera-oui", "FLIR"),
+    "00:13:E2": ("camera-oui", "GeoVision"),
+    "44:B4:23": ("camera-oui", "Hanwha Vision"), "8C:1D:55": ("camera-oui", "Hanwha Vision"), "E4:30:22": ("camera-oui", "Hanwha Vision"),
+    "00:10:BE": ("camera-oui", "March Networks"), "00:12:81": ("camera-oui", "March Networks"),
+    "00:03:C5": ("camera-oui", "Mobotix"), "00:1C:27": ("camera-oui", "Sunell"),
+    "00:25:42": ("dashcam-oui", "BlackVue"), "44:27:F3": ("dashcam-oui", "70mai"),
+    "B8:59:C8": ("dashcam-oui", "70mai"), "00:1F:4F": ("dashcam-oui", "Thinkware"),
+    "00:16:B2": ("fleetcam-oui", "Lytx DriveCam"), "2C:42:05": ("fleetcam-oui", "Lytx"),
+    "50:DF:95": ("fleetcam-oui", "Lytx"), "70:E4:6E": ("fleetcam-oui", "Lytx"), "58:A7:48": ("fleetcam-oui", "Lytx"),
+    "FC:DB:21": ("fleetcam-oui", "Samsara"), "28:EA:5B": ("fleetcam-oui", "Samsara"),
+    "00:30:44": ("fleet-router-oui", "Cradlepoint vehicle router"), "00:E0:1C": ("fleet-router-oui", "Cradlepoint vehicle router"),
+    "00:A0:D5": ("fleet-router-oui", "Sierra AirLink router"), "28:A3:31": ("fleet-router-oui", "Sierra AirLink router"),
+    "50:13:9D": ("fleet-router-oui", "Sierra AirLink router"), "64:CE:6E": ("fleet-router-oui", "Sierra AirLink router"),
+    "84:DB:2F": ("fleet-router-oui", "Sierra AirLink router"), "CC:93:4A": ("fleet-router-oui", "Sierra AirLink router"),
+    "28:E8:88": ("glasses-oui", "Rokid (Lingban)"), "98:DA:92": ("glasses-oui", "Vuzix"),
+    **{o: ("speaker-oui", "Sonos") for o in (
+        "00:0E:58", "34:7E:5C", "38:42:0B", "48:A6:B8", "54:2A:1B", "5C:AA:FD", "60:F6:20", "74:CA:60",
+        "78:28:CA", "80:4A:F2", "94:9F:3E", "B8:E9:37", "C4:38:75", "F0:F6:C1", "F8:5C:24")},
     "98:59:49": ("glasses-oui", "Luxottica (Ray-Ban/Oakley Meta)"),
     "38:1D:14": ("drone-oui", "Skydio"),
     "60:60:1F": ("drone-oui", "DJI"), "34:D2:62": ("drone-oui", "DJI"), "48:1C:B9": ("drone-oui", "DJI"),
@@ -91,6 +185,32 @@ OUI_TAGS = {
     "8C:58:23": ("drone-oui", "DJI"), "0C:9A:E6": ("drone-oui", "DJI"), "88:29:85": ("drone-oui", "DJI"),
     "4C:43:F6": ("drone-oui", "DJI"),
     "90:03:B7": ("drone-oui", "Parrot"), "90:3A:E6": ("drone-oui", "Parrot"), "A0:14:3D": ("drone-oui", "Parrot"),
+    # HaleHound SD pack drone_oui.db (2026-11-11) and the Scrying Glass CYD
+    # SD card: drone makers' own MA-L blocks, each checked against the IEEE
+    # registrant name. Blocks that belong to the IEEE Registration Authority
+    # (shared MA-M/MA-S space: Autel, Yuneec, FIMI, ...) and makers with
+    # many other products (Baidu, Yamaha, defence groups) are left out.
+    "34:91:F0": ("drone-oui", "DJI"), "9C:5A:8A": ("drone-oui", "DJI"), "C8:A1:62": ("drone-oui", "DJI"),
+    "EC:72:F7": ("drone-oui", "DJI"), "00:12:1C": ("drone-oui", "Parrot"), "00:26:7E": ("drone-oui", "Parrot"),
+    "00:1A:F9": ("drone-oui", "AeroVironment"), "14:DD:48": ("drone-oui", "Shield AI"),
+    "3C:67:16": ("drone-oui", "Lily Robotics"), "5C:D5:B5": ("drone-oui", "SIYI (drone video link)"),
+    "74:B8:0F": ("drone-oui", "Zipline"), "84:83:19": ("drone-oui", "Zero Zero Robotics"),
+    "A4:51:29": ("drone-oui", "XAG"), "B0:30:C8": ("drone-oui", "Teal Drones"), "EC:71:5E": ("drone-oui", "Freefly"),
+    # Scrying Glass CYD SD card, oui_le.csv (sources there: IEEE, OUI-Spy,
+    # FlipDeFlock), checked against the IEEE registrant names.
+    **{o: ("camera-oui", "Ring") for o in (
+        "18:7F:88", "24:2B:D6", "34:3E:A4", "54:E0:19", "5C:47:5E", "64:9A:63", "90:48:6C", "9C:76:13",
+        "AC:9F:C3", "C4:DB:AD", "CC:3B:FB")},
+    "E0:A7:00": ("camera-oui", "Verkada"), "00:BF:15": ("camera-oui", "Genetec"), "0C:BF:15": ("camera-oui", "Genetec"),
+    "94:7B:BE": ("camera-oui", "Ubicquia streetlight node"),
+    "00:09:BC": ("bodycam-oui", "Utility Inc"), "00:16:ED": ("bodycam-oui", "Utility Inc"),
+    **{o: ("fleet-router-oui", "Peplink vehicle router") for o in ("00:11:6E", "10:56:CA", "6C:A3:D3", "D4:13:F8")},
+    "00:14:3E": ("fleet-router-oui", "Sierra AirLink router"),
+    "80:AA:1C": ("glasses-oui", "Luxottica (Ray-Ban/Oakley Meta)"), "38:47:12": ("glasses-oui", "Luxottica (Ray-Ban/Oakley Meta)"),
+    **{o: ("radio-oui", "Motorola Solutions") for o in (
+        "00:04:7D", "00:18:85", "00:1F:92", "4C:CC:34", "10:74:6F", "B8:E2:8C", "9C:86:2B")},
+    "00:0D:CA": ("radio-oui", "Tait"), "00:90:C7": ("radio-oui", "Icom"), "00:12:E0": ("radio-oui", "Codan"),
+    "9C:06:6E": ("radio-oui", "Hytera"), "64:69:BC": ("radio-oui", "Hytera"),
 }
 # Hak5 habits: locally administered, so anybody can use them. Only shown
 # next to a Pineapple SSID, never a match alone.
@@ -144,6 +264,13 @@ class Frame:
     ies: list[tuple[int, bytes]] = field(default_factory=list)
     eapol_msg: Optional[int] = None  # 1-4 for an EAPOL-Key handshake message
     pmkid: bool = False              # message 1 carries a PMKID
+    duration: int = 0                # header Duration/ID field
+    seq_ctrl: int = 0                # header Sequence Control field (raw)
+    reason: Optional[int] = None     # deauth/disassoc reason code
+    auth_alg: Optional[int] = None   # authentication algorithm (3 = SAE/WPA3)
+    tsf: bytes = b""                 # beacon/probe response timestamp
+    beacon_interval: Optional[int] = None
+    nan_rid: Optional[bytes] = None  # Remote ID message pack from a NAN action frame
 
 
 @dataclass
@@ -160,7 +287,8 @@ class Hit:
 @dataclass
 class Event:
     """An attack that is not a device: shown as an alert."""
-    kind: str  # "deauth_flood", "evil_twin", "trusted_network", "beacon_flood", "karma", "eapol_harvest"
+    kind: str  # "deauth_flood", "deauth_tool", "auth_flood", "probe_flood", "forged_beacon",
+               # "evil_twin", "trusted_network", "beacon_flood", "karma", "eapol_harvest"
     key: str
     title: str
     message: str
@@ -288,18 +416,32 @@ def parse_frame(frame: bytes, rssi: Optional[int] = None, freq: Optional[int] = 
     if (fc >> 2) & 0x3 != 0:  # management frames only
         return None
     subtype = (fc >> 4) & 0xF
-    if subtype not in (SUBTYPE_PROBE_REQ, SUBTYPE_PROBE_RESP, SUBTYPE_BEACON, SUBTYPE_DISASSOC, SUBTYPE_DEAUTH):
+    if subtype not in (SUBTYPE_PROBE_REQ, SUBTYPE_PROBE_RESP, SUBTYPE_BEACON, SUBTYPE_DISASSOC, SUBTYPE_DEAUTH,
+                       SUBTYPE_AUTH, SUBTYPE_ACTION):
         return None
     f = Frame(subtype=subtype, addr1=_mac(frame[4:10]), addr2=_mac(frame[10:16]),
-              addr3=_mac(frame[16:22]), rssi=rssi, channel=freq_to_channel(freq))
+              addr3=_mac(frame[16:22]), rssi=rssi, channel=freq_to_channel(freq),
+              duration=struct.unpack_from("<H", frame, 2)[0], seq_ctrl=struct.unpack_from("<H", frame, 22)[0])
     if subtype in (SUBTYPE_DEAUTH, SUBTYPE_DISASSOC):
+        if len(frame) >= 26:
+            f.reason = struct.unpack_from("<H", frame, 24)[0]
         return f
+    if subtype == SUBTYPE_AUTH:
+        if len(frame) < 30:
+            return None
+        f.auth_alg = struct.unpack_from("<H", frame, 24)[0]
+        return f
+    if subtype == SUBTYPE_ACTION:
+        f.nan_rid = nan_remote_id_pack(frame)
+        return f if f.nan_rid else None
     if subtype == SUBTYPE_PROBE_REQ:
         f.ies = _walk_ies(frame[24:])
     else:
         if len(frame) < 36:
             return None
         capability = struct.unpack_from("<H", frame, 34)[0]
+        f.tsf = bytes(frame[24:32])
+        f.beacon_interval = struct.unpack_from("<H", frame, 32)[0]
         f.ies = _walk_ies(frame[36:])
         has_wpa = any(i == IE_RSN or (i == IE_VENDOR and d[:4] == b"\x00\x50\xf2\x01") for i, d in f.ies)
         f.security = "protected" if has_wpa else ("wep" if capability & 0x0010 else "open")
@@ -334,6 +476,54 @@ def _clean(text, limit: int = 32) -> Optional[str]:
     return text or None
 
 
+NAN_DEST = bytes.fromhex("516f9a010000")
+# First 6 bytes of SHA-256("org.opendroneid.remoteid"): the NAN service ID
+# ASTM F3411 uses. Layout checked against opendroneid-core-c (Apache-2.0)
+# odid_wifi_receive_message_pack_nan_action_frame().
+NAN_RID_SERVICE_ID = bytes.fromhex("8869199d9209")
+
+
+def nan_remote_id_pack(frame: bytes) -> Optional[bytes]:
+    """Remote ID over Wi-Fi NAN: a public action frame to the NAN cluster
+    address carrying a Service Descriptor attribute for the Remote ID
+    service. Returns message counter + message pack, else None."""
+    if len(frame) < 24 + 6 + 3 or frame[4:10] != NAN_DEST:
+        return None
+    body = frame[24:]
+    if body[0] != 0x04 or body[1] != 0x09 or body[2:5] != WFA_OUI or body[5] != 0x13:
+        return None
+    pos = 6
+    while pos + 3 <= len(body):
+        attr_id, length = body[pos], struct.unpack_from("<H", body, pos + 1)[0]
+        data = body[pos + 3:pos + 3 + length]
+        pos += 3 + length
+        if attr_id != 0x03 or len(data) < 10 or data[:6] != NAN_RID_SERVICE_ID:
+            continue
+        info_len = data[9]
+        info = data[10:10 + info_len]
+        return bytes(info) if len(info) >= 2 else None
+    return None
+
+
+def _rid_messages(counter: int, body: bytes) -> Optional[dict]:
+    messages = []
+    if body and body[0] >> 4 == 0xF and len(body) >= 3:  # message pack
+        size, count = body[1], body[2]
+        for n in range(count):
+            start = 3 + n * size
+            if size < 1 or start + size > len(body):
+                break
+            messages.append(body[start:start + size])
+    elif body:
+        messages.append(body[:25])
+    if not messages:
+        return None
+    messages.sort(key=lambda m: {1: 0, 0: 1}.get(m[0] >> 4, 2))
+    return {DRONE_REMOTE_ID_SERVICE_DATA_UUID: bytes([DRONE_REMOTE_ID_AD_APP_CODE, counter]) + messages[0],
+            "_uas_ids": [m[2:22].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
+                         for m in messages if m[0] >> 4 == 0 and len(m) >= 22]}
+
+
 def remote_id_service_data(f: Frame) -> Optional[dict]:
     """A Remote ID beacon's messages, shaped like the Bluetooth service data
     classifier.decode_drone_remote_id() reads. A Location message wins, so
@@ -341,23 +531,9 @@ def remote_id_service_data(f: Frame) -> Optional[dict]:
     for ie_id, data in f.ies:
         if ie_id != IE_VENDOR or data[:3] != REMOTE_ID_OUI or len(data) < 5 or data[3] != REMOTE_ID_VENDOR_TYPE:
             continue
-        counter, body = data[4], data[5:]
-        messages = []
-        if body and body[0] >> 4 == 0xF and len(body) >= 3:  # message pack
-            size, count = body[1], body[2]
-            for n in range(count):
-                start = 3 + n * size
-                if size < 1 or start + size > len(body):
-                    break
-                messages.append(body[start:start + size])
-        elif body:
-            messages.append(body[:25])
-        if not messages:
-            return None
-        messages.sort(key=lambda m: {1: 0, 0: 1}.get(m[0] >> 4, 2))
-        return {DRONE_REMOTE_ID_SERVICE_DATA_UUID: bytes([DRONE_REMOTE_ID_AD_APP_CODE, counter]) + messages[0],
-                "_uas_ids": [m[2:22].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
-                             for m in messages if m[0] >> 4 == 0 and len(m) >= 22]}
+        return _rid_messages(data[4], data[5:])
+    if f.nan_rid:
+        return _rid_messages(f.nan_rid[0], f.nan_rid[1:])
     return None
 
 
@@ -450,10 +626,23 @@ class WifiWatch:
     EAPOL_APS = 5                # one client sent message 1 by this many access points
                                  # (a phone roaming a mesh meets two or three)
     EAPOL_UNANSWERED = 4         # or one access point sending message 1 this often, no reply
+    # More from AntiHunter's Sentinel (ideas only; thresholds ours).
+    AUTH_WINDOW = 5.0
+    AUTH_SOURCES = 16            # distinct (spoofed) senders authenticating to one AP
+    AUTH_FRAMES = 60             # or this many authentication frames to one AP
+    PROBE_WINDOW = 10.0
+    PROBE_PER_SENDER = 100       # one transmitter; a phone's scan is a burst of 10-20
+    CSA_MIN_COUNT = 50           # channel-switch countdown no real AP announces this far out
+    QUIET_MIN_TU = 1000          # quiet period this long silences a whole cell
+    TOOL_ALT = 6                 # deauth/disassoc alternations (mdk4, ESP deauther)
+    TOOL_REASON7 = 12            # aireplay-ng's reason 7 + duration 314
+    TOOL_SAWTOOTH = 8            # bettercap: sequence numbers counting up from 0
     EVENT_COOLDOWN = 900.0     # seconds before the same event fires again
     TWIN_WINDOW = 300.0        # an open and a protected copy within this long
 
     def __init__(self, trusted: Optional["TrustedNetworks"] = None) -> None:
+        self._tsf: dict[str, list] = {}
+        self.watch_names: list = []   # watchnames.compile_names(), set by the daemon
         self.trusted = trusted
         self._deauth: dict[str, deque[float]] = {}
         self._ssids: dict[str, dict[str, tuple[str, float]]] = {}  # ssid -> bssid -> (security, when)
@@ -465,6 +654,9 @@ class WifiWatch:
         self._karma: dict[str, dict[str, float]] = {}  # transmitter -> ssid -> when
         self._m1_by_client: dict[str, dict[str, float]] = {}  # client -> ap -> when
         self._m1_pairs: dict[tuple[str, str], deque[float]] = {}
+        self._auth: dict[str, deque[tuple[float, str, int]]] = {}  # ap -> (when, sender, algorithm)
+        self._probes: dict[str, deque[float]] = {}
+        self._tool: dict[str, dict] = {}  # deauth sender -> fingerprint counters
         self.eapol = 0
         self.frames = 0
         self.beacons = 0
@@ -485,11 +677,23 @@ class WifiWatch:
             return None, self._eapol_event(f, now)
         if f.subtype in (SUBTYPE_DEAUTH, SUBTYPE_DISASSOC):
             self.deauths += 1
-            return None, self._deauth_event(f, now)
+            tool = self._deauth_tool_event(f, now)
+            flood = self._deauth_event(f, now)  # always counted, even when a tool was named
+            return None, tool or flood
+        if f.subtype == SUBTYPE_AUTH:
+            return None, self._auth_flood_event(f, now)
         if f.subtype == SUBTYPE_PROBE_REQ:
-            return None, None  # phones asking for networks: never stored
+            return None, self._probe_flood_event(f, now)  # phones asking for networks: never stored
+        if f.subtype == SUBTYPE_ACTION:
+            return self._hit(f), None  # Remote ID over NAN
         self.beacons += 1
         event = self._karma_event(f, now) if f.subtype == SUBTYPE_PROBE_RESP else self._beacon_flood_event(f, now)
+        if event is None:
+            event = self._forged_beacon_event(f, now)
+        if event is None:
+            event = self._malformed_event(f, now)
+        if event is None and f.subtype == SUBTYPE_BEACON:
+            event = self._tsf_event(f, now)
         if event is None:
             event = self._twin_event(f, now)
         if event is None and self.trusted is not None:
@@ -522,6 +726,168 @@ class WifiWatch:
                      f"{len(times)} deauth/disassoc frames in {self.DEAUTH_WINDOW:.0f}s claiming to come from "
                      f"{f.addr2} (channel {f.channel or '?'}), aimed at {target}. Used to knock devices off "
                      "Wi-Fi, often to capture their reconnect.")
+
+    def _deauth_tool_event(self, f: Frame, now: float) -> Optional[Event]:
+        """Name the tool behind deauth frames from how it fills the header.
+        Signatures from lukeswitz/AntiHunter's classifyDeauthTool and
+        behavioural counters (AGPL, facts only):
+        - Marauder: reason 2 with sequence control 0xFFF0, one frame is enough.
+        - aireplay-ng: reason 7 with duration 314 (0x013A), repeated.
+        - mdk4 / ESP deauther: deauth and disassoc frames alternating; mdk4
+          uses a different reason code for each.
+        - bettercap: sequence numbers counting up from 0 again and again."""
+        tool = None
+        if f.subtype == SUBTYPE_DEAUTH and f.reason == 2 and f.seq_ctrl == 0xFFF0:
+            tool = "ESP32 Marauder"
+        st = self._tool.setdefault(f.addr2, {"alt": 0, "r7": 0, "saw": 0, "last_sub": None, "last_seq": None,
+                                              "deauth_reason": None, "disassoc_reason": None, "at": now})
+        if now - st["at"] > self.DEAUTH_WINDOW * 3:
+            st.update(alt=0, r7=0, saw=0, last_sub=None, last_seq=None)
+        st["at"] = now
+        if st["last_sub"] is not None and f.subtype != st["last_sub"]:
+            st["alt"] += 1
+        st["last_sub"] = f.subtype
+        st["deauth_reason" if f.subtype == SUBTYPE_DEAUTH else "disassoc_reason"] = f.reason
+        if f.reason == 7 and f.duration == 0x013A:
+            st["r7"] += 1
+        seq = f.seq_ctrl >> 4
+        if st["last_seq"] is not None and seq == st["last_seq"] + 1 and seq <= 0x3F:
+            st["saw"] += 1
+        elif st["last_seq"] is not None and seq != st["last_seq"]:
+            st["saw"] = 0
+        st["last_seq"] = seq
+        if len(self._tool) > 2000:
+            self._tool = {m: v for m, v in self._tool.items() if now - v["at"] <= self.DEAUTH_WINDOW * 3}
+        if tool is None:
+            if st["alt"] >= self.TOOL_ALT:
+                both = st["deauth_reason"] is not None and st["disassoc_reason"] is not None
+                tool = "mdk4" if both and st["deauth_reason"] != st["disassoc_reason"] else "ESP deauther"
+            elif st["r7"] >= self.TOOL_REASON7:
+                tool = "aireplay-ng"
+            elif st["saw"] >= self.TOOL_SAWTOOTH:
+                tool = "bettercap"
+        if tool is None or not self._fire("tool:" + f.addr2, now):
+            return None
+        return Event("deauth_tool", f.addr2, f"⚠ Wi-Fi attack tool: {tool}",
+                     f"Deauthentication frames claiming to come from {f.addr2} (channel {f.channel or '?'}) carry "
+                     f"the header fingerprint of {tool}. Someone nearby is knocking devices off Wi-Fi with it.")
+
+    def _auth_flood_event(self, f: Frame, now: float) -> Optional[Event]:
+        """Authentication flood: many made-up senders authenticating to one
+        access point in seconds (mdk4 mode a), or a WPA3 SAE commit flood
+        that ties the access point up with expensive crypto."""
+        ap = f.addr1
+        q = self._auth.setdefault(ap, deque())
+        q.append((now, f.addr2, f.auth_alg or 0))
+        while q and now - q[0][0] > self.AUTH_WINDOW:
+            q.popleft()
+        if len(self._auth) > 2000:
+            self._auth = {a: v for a, v in self._auth.items() if v and now - v[-1][0] <= self.AUTH_WINDOW}
+        senders = {s for _, s, _ in q}
+        if (len(senders) < self.AUTH_SOURCES and len(q) < self.AUTH_FRAMES) or not self._fire("auth:" + ap, now):
+            return None
+        sae = sum(1 for _, _, alg in q if alg == 3) * 2 >= len(q)
+        what = "WPA3 SAE commit flood" if sae else "authentication flood"
+        return Event("auth_flood", ap, f"⚠ Wi-Fi {what}",
+                     f"{len(q)} authentication frames from {len(senders)} senders to {ap} within "
+                     f"{self.AUTH_WINDOW:.0f}s (channel {f.channel or '?'}). "
+                     + ("Each SAE commit costs the access point heavy crypto; a flood of them is a denial of service."
+                        if sae else "Made-up clients filling the access point's table is a denial-of-service attack."))
+
+    def _probe_flood_event(self, f: Frame, now: float) -> Optional[Event]:
+        """One transmitter sending probe requests far faster than any phone
+        scans (Marauder/ESP32 "probe flood")."""
+        q = self._probes.setdefault(f.addr2, deque())
+        q.append(now)
+        while q and now - q[0] > self.PROBE_WINDOW:
+            q.popleft()
+        if len(self._probes) > 5000:
+            self._probes = {m: v for m, v in self._probes.items() if v and now - v[-1] <= self.PROBE_WINDOW}
+        if len(q) < self.PROBE_PER_SENDER or not self._fire("probe:" + f.addr2, now):
+            return None
+        return Event("probe_flood", f.addr2, "⚠ Wi-Fi probe request flood",
+                     f"{f.addr2} sent {len(q)} probe requests within {self.PROBE_WINDOW:.0f}s (channel "
+                     f"{f.channel or '?'}). A phone scanning sends a burst of 10-20; this rate is an attack tool "
+                     "flooding access points.")
+
+    # Forged-beacon constants seen in attack firmware (AntiHunter detect.cpp).
+    FORGED_TSF = bytes.fromhex("8351f78f0f000000")
+    BRUCE_KARMA_BSSID = "12:34:56:78:9A:BC"
+
+    def _forged_beacon_event(self, f: Frame, now: float) -> Optional[Event]:
+        """Beacons a real access point never sends: a fixed timestamp or BSSID
+        hard-coded in attack firmware, a channel switch announced absurdly far
+        ahead or with count 255 (pushes clients to the attacker's channel),
+        or a Quiet element that silences the cell."""
+        reason = None
+        if f.addr3 == self.BRUCE_KARMA_BSSID:
+            reason = "the fixed BSSID of the Bruce firmware's Karma attack"
+        elif f.tsf == self.FORGED_TSF:
+            reason = "a hard-coded timestamp used by beacon-forging firmware"
+        else:
+            for ie_id, data in f.ies:
+                if ie_id == IE_CSA and len(data) >= 3 and (data[2] == 0xFF or data[2] >= self.CSA_MIN_COUNT):
+                    reason = f"a channel switch to channel {data[1]} with countdown {data[2]}"
+                elif ie_id == IE_EXT_CSA and len(data) >= 4 and (data[3] == 0xFF or data[3] >= self.CSA_MIN_COUNT):
+                    reason = f"a channel switch to channel {data[2]} with countdown {data[3]}"
+                elif ie_id == IE_QUIET and len(data) >= 4:
+                    quiet = struct.unpack_from("<H", data, 2)[0]
+                    if quiet >= self.QUIET_MIN_TU:
+                        reason = f"a Quiet element of {quiet} TU that silences every client"
+                if reason:
+                    break
+        if reason is None or not self._fire("forged:" + f.addr3, now):
+            return None
+        return Event("forged_beacon", f.addr3, "⚠ Forged Wi-Fi beacon",
+                     f"\"{f.ssid or '(hidden)'}\" from {f.addr3} (channel {f.channel or '?'}) carries {reason}. "
+                     "Real access points do not send this; attack firmware does.")
+
+    # Kismet-style checks (kismetwireless/kismet alerts LONGSSID,
+    # FORMATSTRING, AIRJACKSSID, BSSTIMESTAMP; ideas only, own code).
+    FORMAT_STRING_MARKS = ("%n", "%s%s", "%x%x", "%p%p")
+    TSF_JUMPS = 3            # timestamp going back this many times...
+    TSF_WINDOW = 60.0        # ...within this many seconds
+
+    def _malformed_event(self, f: Frame, now: float) -> Optional[Event]:
+        """Network names built to crash drivers: longer than the 32 bytes the
+        standard allows, or carrying printf format strings; and AirJack's
+        default name."""
+        raw = next((d for i, d in f.ies if i == IE_SSID), b"")
+        reason = None
+        if len(raw) > 32:
+            reason = f"a {len(raw)}-byte network name (the limit is 32), a known driver-crash trick"
+        elif any(m in (f.ssid or "") for m in self.FORMAT_STRING_MARKS):
+            reason = "printf format codes in the network name, a known driver-exploit trick"
+        elif (f.ssid or "") == "AirJack":
+            reason = "the default name of the AirJack attack tool"
+        if reason is None or not self._fire("malformed:" + f.addr3, now):
+            return None
+        return Event("malformed_beacon", f.addr3, "⚠ Malicious Wi-Fi beacon",
+                     f"{f.addr3} (channel {f.channel or '?'}) sends {reason}.")
+
+    def _tsf_event(self, f: Frame, now: float) -> Optional[Event]:
+        """Two transmitters with one BSSID (a spoofed access point): the
+        beacon timestamp of a real AP only counts up; a second radio copying
+        its address makes it jump back and forth."""
+        if len(f.tsf) != 8:
+            return None
+        tsf = int.from_bytes(f.tsf, "little")
+        state = self._tsf.get(f.addr3)
+        if state is None:
+            if len(self._tsf) > 4000:
+                self._tsf.clear()
+            self._tsf[f.addr3] = [tsf, []]
+            return None
+        last, jumps = state
+        state[0] = tsf
+        if tsf + 1_000_000 < last and tsf > 30_000_000:    # back by over 1 s, and not a reboot to ~0
+            jumps.append(now)
+        jumps[:] = [t for t in jumps if now - t < self.TSF_WINDOW]
+        if len(jumps) < self.TSF_JUMPS or not self._fire("tsf:" + f.addr3, now):
+            return None
+        return Event("bssid_spoof", f.addr3, "⚠ Spoofed access point",
+                     f"Two radios are sending beacons as {f.addr3} (\"{f.ssid or '(hidden)'}\", channel {f.channel or '?'}): "
+                     "its timestamp keeps jumping back. One of them is copying the other's address.")
 
     def _beacon_flood_event(self, f: Frame, now: float) -> Optional[Event]:
         """Dozens of access points nobody heard before, all at once: a beacon
@@ -644,7 +1010,7 @@ class WifiWatch:
             uas_ids = [u for u in rid.pop("_uas_ids") if u]
             service_data = rid
             tags.append("remote-id")
-            evidence.append("Remote ID beacon")
+            evidence.append("Remote ID (Wi-Fi NAN)" if f.subtype == SUBTYPE_ACTION else "Remote ID beacon")
             name = _clean(uas_ids[0]) if uas_ids else (name or "Drone")
 
         french = french_remote_id(f)
@@ -657,6 +1023,11 @@ class WifiWatch:
         if any(i == IE_VENDOR and d[:3] == DJI_DRONEID_OUI for i, d in f.ies):
             tags.append("dji-droneid")
             evidence.append("DJI DroneID beacon")
+        # M5Porkchop marks its frames with vendor element 50:52:4B ("PRK"),
+        # Fieldwatch catalog 118.
+        if any(i == IE_VENDOR and d[:3] == b"PRK" for i, d in f.ies):
+            tags.append("porkchop")
+            evidence.append("M5Porkchop vendor element")
 
         lssid = (f.ssid or "").lower()
         for prefix, tag, label in SSID_PREFIXES:
@@ -669,6 +1040,18 @@ class WifiWatch:
                 tag, label = SSID_EXACT[lssid]
                 tags.append(tag)
                 evidence.append(label)
+            else:
+                for pattern, tag, label in SSID_PATTERNS:
+                    if f.ssid and pattern.search(f.ssid):
+                        tags.append(tag)
+                        evidence.append(label + " SSID")
+                        break
+        if self.watch_names and f.ssid:
+            from .watchnames import match as _watch_match
+            line = _watch_match(f.ssid, self.watch_names)
+            if line:
+                tags.append("watch-name")
+                evidence.append(f"name you watch for ({line})")
         oui = bssid[:8]
         if oui in OUI_TAGS:
             tag, label = OUI_TAGS[oui]

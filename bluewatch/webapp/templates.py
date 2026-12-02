@@ -622,11 +622,12 @@ HTML_TEMPLATE = """
         }
 
         .device-table td {
-            padding: 0.6rem 0.75rem;
+            padding: 0.45rem 0.75rem 0.4rem;
             font-size: 0.8rem;
             border-bottom: 1px solid var(--border-color);
             vertical-align: middle;
         }
+        .device-table td.rssi-value { white-space: nowrap; }
 
         .device-table tr:hover {
             background: var(--bg-hover);
@@ -886,6 +887,64 @@ HTML_TEMPLATE = """
             margin-top: 1rem;
         }
 
+        /* Device Details > Live: NOW / FLOOR / PEAK / SPREAD tiles, a 60 s
+           trace in a little OS window, a headline state and one row per
+           radio path (livesignal.py). Look after SquachWatch-CYD's sensing
+           screen (ideas only). */
+        .live-panel { --live-hot: #ec4899; margin: 0 0 1rem; border: 1px solid var(--border-color); border-radius: 8px; padding: 0.6rem 0.7rem 0.7rem; background: var(--bg-tertiary); }
+        .live-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1rem; font-family: var(--font-mono, monospace); font-size: 0.74rem; letter-spacing: 0.04em; color: var(--text-secondary); margin-bottom: 0.55rem; text-transform: uppercase; }
+        .live-head .live-on { color: var(--accent-green); font-weight: 700; }
+        .live-head .live-on::before, .live-head .live-off::before { content: ''; display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: currentColor; margin-right: 0.4rem; vertical-align: 0.02rem; }
+        .live-head .live-on::before { box-shadow: 0 0 6px currentColor; }
+        .live-head .live-off { color: var(--text-muted); font-weight: 700; }
+        .live-head .live-dbm { margin-left: auto; color: var(--text-primary); font-weight: 700; }
+        .live-top { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.45rem; margin-bottom: 0.5rem; }
+        .live-tile { border: 2px solid var(--border-color); border-radius: 3px; padding: 0.2rem 0.4rem 0.3rem; text-align: center; background: var(--bg-primary); position: relative; }
+        .live-tile::after { content: ''; position: absolute; top: -2px; right: -2px; width: 0.45rem; height: 0.45rem; border-top: 2px solid var(--text-muted); border-right: 2px solid var(--text-muted); }
+        .live-tile .k { font-family: var(--font-mono, monospace); font-size: 0.62rem; letter-spacing: 0.1em; color: var(--text-secondary); }
+        .live-tile .v { font-family: var(--font-mono, monospace); font-size: 1.9rem; font-weight: 800; line-height: 1.05; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+        .live-tile.floor .v { color: var(--accent-blue); }
+        .live-tile.peak .v { color: var(--accent-amber); }
+        .live-tile.spread .v { color: var(--accent-green); }
+        .live-win { border: 2px solid var(--border-color); border-radius: 3px; background: var(--bg-primary); overflow: hidden; }
+        .live-win-title { display: flex; justify-content: space-between; align-items: center; padding: 0.1rem 0.4rem; font-family: var(--font-mono, monospace); font-size: 0.62rem; letter-spacing: 0.06em; color: var(--bg-primary); background: linear-gradient(90deg, var(--accent-blue), var(--live-hot)); }
+        .live-win-title::after { content: ''; width: 0.5rem; height: 0.5rem; border: 1.5px solid var(--bg-primary); }
+        .live-trace { height: 150px; }
+        .live-trace svg { width: 100%; height: 100%; display: block; }
+        .live-trace .ln { fill: none; stroke: var(--accent-blue); stroke-width: 2; }
+        .live-trace .ln.raw { stroke-width: 1; opacity: 0.35; }
+        .live-trace .ln.sm { stroke-width: 2.5; stroke-linejoin: round; }
+        .live-trace .fill { fill: url(#liveHatch); stroke: none; }
+        .live-trace .hatch { stroke: var(--live-hot); stroke-width: 1.2; opacity: 0.55; }
+        .live-trace .med { stroke: var(--accent-amber); stroke-width: 1.5; stroke-dasharray: 5 4; }
+        .live-trace .grid { stroke: var(--border-color); stroke-width: 1; }
+        .live-trace .lbl { fill: var(--text-muted); font-size: 10px; font-family: monospace; }
+        .live-trace .medlbl { fill: var(--accent-amber); font-size: 10px; font-family: monospace; font-weight: 700; }
+        .live-trace .pk { fill: none; stroke: var(--text-primary); stroke-width: 1.3; }
+        .live-trace .valbox { fill: var(--bg-primary); stroke: var(--live-hot); stroke-width: 1.5; }
+        .live-trace .valtxt { fill: var(--text-primary); font-size: 13px; font-weight: 800; font-family: monospace; }
+        .live-word { font-size: 0.66rem; letter-spacing: 0.08em; padding: 0 0.4rem; border-radius: 3px; border: 1px solid var(--border-color); color: var(--text-muted); }
+        .live-word:empty { display: none; }
+        .live-word.closer, .live-word.moving { color: var(--live-hot); border-color: var(--live-hot); }
+        .live-word.further { color: var(--accent-amber); border-color: var(--accent-amber); }
+        .live-paths { display: grid; grid-template-columns: minmax(6rem, 1.3fr) max-content max-content minmax(8rem, 2.4fr) max-content; gap: 0.3rem 0.8rem; align-items: center; font-family: var(--font-mono, monospace); font-size: 0.82rem; }
+        .live-paths .h { font-size: 0.66rem; letter-spacing: 0.08em; color: var(--text-secondary); text-transform: uppercase; }
+        .live-paths .h.first { background: var(--accent-blue); color: var(--bg-primary); padding: 0 0.35rem; border-radius: 2px; }
+        .live-paths .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); text-transform: uppercase; border-left: 3px solid var(--accent-blue); padding-left: 0.35rem; }
+        .live-paths .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+        .live-paths .stale, .live-paths .nm.stale { color: var(--text-muted); border-left-color: var(--border-color); }
+        .live-bar { display: flex; gap: 2px; position: relative; height: 0.85rem; }
+        .live-bar i { flex: 1; background: var(--border-color); border-radius: 1px; opacity: 0.6; }
+        .live-bar i.lo { background: var(--accent-blue); opacity: 1; }
+        .live-bar i.hi { background: var(--live-hot); opacity: 1; }
+        .live-bar b { position: absolute; top: -3px; bottom: -3px; width: 3px; background: var(--accent-amber); border-radius: 1px; }
+        @media (max-width: 600px) {
+            .live-top { grid-template-columns: repeat(2, 1fr); }
+            .live-tile .v { font-size: 1.5rem; }
+            .live-paths { grid-template-columns: minmax(5rem, 1fr) max-content minmax(5rem, 1.6fr); }
+            .live-paths .wide { display: none; }
+        }
+
         .heatmap-title {
             font-size: 0.65rem;
 
@@ -1104,6 +1163,7 @@ HTML_TEMPLATE = """
                 <a href="/all" class="nav-link active">All devices</a>
                 <a href="/radar" class="nav-link">Radar</a>
                 <a href="/crowd" class="nav-link">Crowd</a>
+                <a href="/mesh" class="nav-link">Mesh</a>
                 <a href="/rf" class="nav-link">RF log</a>
                 <a href="/settings" class="nav-link">Config</a>
             </nav>
@@ -2122,6 +2182,16 @@ HTML_TEMPLATE = """
         // Flock/Axon/Raven radio clues graded low/medium/high by how specific
         // and corroborated they are (classifier.surveillance_evidence). Not a
         // probability: names can be spoofed and an OUI only names the radio.
+        // Several fixed-address units from the same maker numbered in a row
+        // (db.get_address_run): likely one batch, e.g. one installer's cameras.
+        function addressRunHtml(d) {
+            const r = d.address_run;
+            if (!r || !r.units) return '';
+            return '<div class="detail-item full"><div class="detail-label">Rollout clue</div><div class="detail-value" style="font-size:0.8rem;">'
+                + r.units + ' units with near-consecutive addresses (' + escapeHtml(r.first) + ' \u2013 ' + escapeHtml(r.last)
+                + '), seen in the last ' + r.days + ' days. Usually one batch: one installer, fleet or building.</div></div>';
+        }
+
         function surveillanceHtml(d) {
             const s = d.surveillance;
             if (!s) return '';
@@ -2742,7 +2812,7 @@ HTML_TEMPLATE = """
 
                 // Build group pill HTML -- clickable, jumps into that
                 // category's list view (same as clicking it in the sidebar).
-                let groupHtml = '—';
+                let groupHtml = '';
                 if (d.group_name && d.group_color) {
                     const textColor = getContrastColor(d.group_color);
                     groupHtml = '<span onclick="event.stopPropagation(); selectCategory(' + d.group_id + ');" style="cursor: pointer; background: ' + d.group_color + '; color: ' + textColor + '; padding: 0.15rem 0.5rem; border-radius: 3px; font-size: 0.7rem; font-weight: 500;" title="View this category">' + obfuscateName(d.group_name) + '</span>';
@@ -2778,11 +2848,11 @@ HTML_TEMPLATE = """
                     '<td class="mac-addr" title="' + d.mac + '">' + (isMacOSUUID(d.mac) ? obfuscateMAC(d.mac).substring(0, 13) + '...' : obfuscateMAC(d.mac)) +
                     (d.name_conflict_at ? ' <span class="name-conflict-badge" style="color: var(--accent-red, #dc2626);" title="Possible spoofing: this MAC previously advertised a different name (now: ' + escapeHtml(d.name_conflict_name || '') + ')">⚠</span>' : '') +
                     '</td>' +
-                    '<td class="device-name">' + (d.friendly_name ? obfuscateName(d.friendly_name) : '—') +
+                    '<td class="device-name">' + (d.friendly_name ? obfuscateName(d.friendly_name) : '') +
                     (d.live_chip ? ' <span class="live-chip" style="font-size:0.7rem; padding:0 0.35rem; border-radius:4px; border:1px solid ' + (d.live_chip.alert ? 'var(--accent-red, #f85149)' : 'var(--border-color, #30363d)') + '; color: ' + (d.live_chip.alert ? 'var(--accent-red, #f85149)' : 'var(--text-secondary, #8b949e)') + ';">' + escapeHtml(d.live_chip.text) + '</span>' : '') +
                     (d.identity_mac_count > 1 ? ' <span class="identity-badge" title="' + d.identity_mac_count + ' MAC addresses clustered as one device (rotation)' + (d.identity_link_method ? ' · linked by ' + d.identity_link_method : '') + '">×' + d.identity_mac_count + '</span>' : '') +
                     '</td>' +
-                    '<td class="vendor-name">' + (d.vendor ? obfuscateName(d.vendor) : '—') + '</td>' +
+                    '<td class="vendor-name">' + (d.vendor ? obfuscateName(d.vendor) : '') + '</td>' +
                     '<td class="rssi-value">' + (d.last_rssi != null ? d.last_rssi + ' dBm' : '—') + '</td>' +
                     '<td class="sighting-count">' + d.total_sightings + '</td>' +
                     '<td class="last-seen ' + (isRecent ? 'recent' : '') + '" title="Last seen: ' + lastSeenTooltip + (d.first_seen ? ' \\u2022 First seen: ' + new Date(d.first_seen).toLocaleString() : '') + '">' + lastSeen + '</td>' +
@@ -2956,11 +3026,23 @@ HTML_TEMPLATE = """
             const scanBtn = document.getElementById('scan-unit-btn');
             if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = 'Scan Unit'; }
 
-            content.innerHTML = '<div class="detail-grid">' +
+            content.innerHTML = '<div class="live-panel" id="live-panel">' +
+                '<div class="live-head"><span class="live-off" id="live-state">Live</span><span id="live-radio">listening</span><span id="live-rate">0/s</span><span id="live-npaths"></span><span class="live-word" id="live-word"></span><span class="live-dbm" id="live-dbm">— dBm</span></div>' +
+                '<div class="live-top">' +
+                '<div class="live-tile"><div class="k">NOW</div><div class="v" id="live-now">—</div></div>' +
+                '<div class="live-tile floor"><div class="k">FLOOR</div><div class="v" id="live-floor">—</div></div>' +
+                '<div class="live-tile peak"><div class="k">PEAK</div><div class="v" id="live-peak">—</div></div>' +
+                '<div class="live-tile spread"><div class="k">SPREAD</div><div class="v" id="live-spread">—</div></div>' +
+                '</div>' +
+                '<div class="live-win"><div class="live-win-title" id="live-win-title">SIGNAL  60 s</div><div class="live-trace" id="live-trace"></div></div>' +
+                '<div class="live-paths" id="live-paths" style="margin-top: 0.55rem;"></div>' +
+                '</div>' +
+                '<div class="detail-grid">' +
                 '<div class="detail-item"><div class="detail-label">Address</div><div class="detail-value mono" style="font-size:' + (isMacOSUUID(d.mac) ? '0.65rem' : '0.85rem') + '; word-break: break-all;">' + obfuscateMAC(d.mac) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Identifier' + (d.identity_mac_count > 1 ? ' <span class="identity-badge" title="' + d.identity_mac_count + ' MAC addresses clustered as one device (rotation)' + (d.identity_link_method ? ' · linked by ' + d.identity_link_method : '') + '">×' + d.identity_mac_count + '</span>' : '') + '</div><input class="form-input" id="device-identifier" value="' + escapeHtml(d.friendly_name || '') + '" placeholder="No identifier -- set manually" style="font-size: 0.85rem;" onchange="setDeviceName(\\'' + d.mac + '\\', this.value)"></div>' +
                 (d.name_conflict_at ? '<div class="detail-item full" style="border-color: var(--accent-red, #dc2626);"><div class="detail-label" style="color: var(--accent-red, #dc2626);">⚠ Possible Spoofing</div><div class="detail-value">This MAC previously advertised a different name. Now seen as: "' + escapeHtml(d.name_conflict_name || '') + '" (at ' + new Date(d.name_conflict_at).toLocaleString() + ')</div></div>' : '') +
                 '<div class="detail-item"><div class="detail-label">Type</div><select class="form-input" id="device-type" onchange="setDeviceType(\\'' + d.mac + '\\', this.value)" style="font-size: 0.8rem;"></select></div>' +
+                '<div class="detail-item"><div class="detail-label">Confidence</div><div class="detail-value">' + confidenceSelect(d) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Vendor OUI</div><input class="form-input" id="device-vendor" value="' + escapeHtml(d.vendor || '') + '" placeholder="Unknown -- set manually" style="font-size: 0.85rem;" onchange="setDeviceVendor(\\'' + d.mac + '\\', this.value)"></div>' +
                 '<div class="detail-item"><div class="detail-label">Proximity</div><div class="detail-value" style="color: ' + proximityColor + '; ">' + proximityZone + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Sightings</div><div class="detail-value highlight">' + d.total_sightings + '</div></div>' +
@@ -2972,6 +3054,7 @@ HTML_TEMPLATE = """
                 dultStateHtml(d) +
                 advStateHtml(d) +
                 surveillanceHtml(d) +
+                addressRunHtml(d) +
                 '<div class="detail-item full" id="ears-heard-item" hidden><div class="detail-label">Heard by</div><div class="detail-value" id="ears-heard" style="font-size:0.8rem;"></div></div>' +
                 '<div class="detail-item"' + (d.identity_mac_count > 1 && d.identity_first_seen ? ' title="Earliest sighting across all ' + d.identity_mac_count + ' rotated addresses clustered under this identity"' : '') + '><div class="detail-label">First seen</div><div class="detail-value mono">' + (d.identity_mac_count > 1 && d.identity_first_seen ? new Date(d.identity_first_seen).toLocaleString() : (d.first_seen ? new Date(d.first_seen).toLocaleString() : '—')) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Last seen</div><div class="detail-value mono">' + (d.last_seen ? new Date(d.last_seen).toLocaleString() : '—') + '</div></div>' +
@@ -3160,7 +3243,7 @@ HTML_TEMPLATE = """
                     for (const svc of data.services) {
                         lines.push('  ' + svc.uuid + (svc.description ? ' (' + svc.description + ')' : ''));
                         for (const c of svc.characteristics) {
-                            lines.push('    ' + c.uuid + ' [' + c.properties.join(', ') + ']' + (c.value ? ' = ' + c.value : ''));
+                            lines.push('    ' + c.uuid + (c.name ? ' (' + c.name + ')' : '') + ' [' + c.properties.join(', ') + ']' + (c.value ? ' = ' + c.value : ''));
                         }
                     }
                     result.textContent = lines.join('\\n');
@@ -3217,6 +3300,39 @@ HTML_TEMPLATE = """
             select.innerHTML = cachedDeviceTypes.map(t =>
                 '<option value="' + t.value + '"' + (t.value === currentType ? ' selected' : '') + '>' + t.icon + ' ' + t.label + '</option>'
             ).join('');
+        }
+
+        // Confidence in Device details: a dropdown like Type. "Auto" keeps
+        // the classifier's grade; High/Medium/Low set it by hand.
+        const CONF_SQ = { high: '#3fb950', medium: '#e3b341', low: '#f85149' };
+        const CONF_NAMES = { high: 'High', medium: 'Medium', low: 'Low', manual: 'Set by hand' };
+        function confidenceSelect(d) {
+            const cur = d.confidence_manual ? d.confidence : '';
+            const autoName = CONF_NAMES[d.auto_confidence] || 'not graded';
+            const opt = (v, label) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + label + '</option>';
+            return '<div style="display:flex; align-items:center; gap:8px;">' +
+                '<span id="conf-square" style="flex:none; display:inline-block; width:8px; height:8px; background:' + (CONF_SQ[d.confidence] || 'transparent') + '; outline:' + (CONF_SQ[d.confidence] ? 'none' : '1px solid var(--text-muted)') + ';"></span>' +
+                '<select class="form-input" data-mac="' + escapeHtml(d.mac) + '" data-auto="' + escapeHtml(d.auto_confidence || '') + '" onchange="setDeviceConfidence(this)" style="font-size: 0.8rem;">' +
+                opt('', 'Auto (' + escapeHtml(autoName) + ')') + opt('high', 'High') + opt('medium', 'Medium') + opt('low', 'Low') +
+                '</select></div>' +
+                '<div id="conf-reason" style="font-size: 0.7rem; color: var(--text-muted); margin-top: 3px;">' + escapeHtml(d.confidence_reason || '') + '</div>';
+        }
+
+        async function setDeviceConfidence(sel) {
+            const value = sel.value || null;
+            const shown = value || sel.dataset.auto;
+            const sq = document.getElementById('conf-square');
+            if (sq) { sq.style.background = CONF_SQ[shown] || 'transparent'; sq.style.outline = CONF_SQ[shown] ? 'none' : '1px solid var(--text-muted)'; }
+            const reason = document.getElementById('conf-reason');
+            if (reason) reason.textContent = value ? 'set by hand' : 'automatic, updates on the next refresh';
+            try {
+                await fetch('/api/device/' + encodeURIComponent(sel.dataset.mac) + '/confidence', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ confidence: value })
+                });
+                refreshDevices();
+            } catch (error) { console.error('Error setting confidence:', error); }
         }
 
         async function setDeviceType(mac, deviceType) {
@@ -3610,11 +3726,13 @@ HTML_TEMPLATE = """
         function startLiveSignalPolling(mac) {
             stopLiveSignalPolling();
             fetchAndRenderLiveSignal(mac);
+            fetchAndRenderLive(mac);
             fetchAndRenderEars(mac);
             let ticks = 0;
             liveSignalPollTimer = setInterval(function() {
                 if (mac !== currentDeviceMac) { stopLiveSignalPolling(); return; }
                 fetchAndRenderLiveSignal(mac);
+                fetchAndRenderLive(mac);
                 if (++ticks % 3 === 0) fetchAndRenderEars(mac);
             }, LIVE_SIGNAL_POLL_MS);
         }
@@ -3638,7 +3756,7 @@ HTML_TEMPLATE = """
             } catch (error) { return; }
             if (mac !== currentDeviceMac || !data.has_ears) return;
             const live = (data.live || []).slice().sort(function(a, b) {
-                return (a.seconds_ago > 60) - (b.seconds_ago > 60) || b.rssi - a.rssi;
+                return (a.seconds_ago > 60) - (b.seconds_ago > 60) || (b.rssi_cal != null ? b.rssi_cal : b.rssi) - (a.rssi_cal != null ? a.rssi_cal : a.rssi);
             });
             const nearest = data.nearest;
             // One ear (e.g. a single Home Assistant) -> the room name says it
@@ -3650,13 +3768,14 @@ HTML_TEMPLATE = """
                 html += '<div style="margin-bottom: 0.35rem;">Nearest: <strong style="color: var(--accent-blue, #58a6ff);">' + escapeHtml(earLabel(nearest)) + '</strong></div>';
             }
             html += live.map(function(r) {
-                const pct = Math.max(4, Math.min(100, Math.round((r.rssi + 100) / 70 * 100)));
+                const lvl = r.rssi_cal != null ? r.rssi_cal : r.rssi;
+                const pct = Math.max(4, Math.min(100, Math.round((lvl + 100) / 70 * 100)));
                 const stale = r.seconds_ago > 60;
                 const isNearest = nearest && earLabel(r) === earLabel(nearest);
                 return '<div style="display: grid; grid-template-columns: minmax(7rem, 12rem) 1fr 4.2rem 3.2rem; gap: 0.5rem; align-items: center; opacity: ' + (stale ? '0.5' : '1') + ';">' +
                     '<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' + (isNearest ? ' font-weight: 600;' : '') + '" title="' + escapeHtml(earLabel(r)) + '">' + escapeHtml(rowLabel(r)) + '</span>' +
                     '<span style="height: 6px; border-radius: 3px; background: var(--bg-tertiary);"><span style="display: block; height: 100%; width: ' + pct + '%; border-radius: 3px; background: ' + (isNearest ? 'var(--accent-blue, #58a6ff)' : 'var(--text-muted)') + ';"></span></span>' +
-                    '<span class="mono" style="text-align: right;">' + r.rssi + ' dBm</span>' +
+                    '<span class="mono" style="text-align: right;"' + (r.offset ? ' title="' + r.rssi + ' dBm heard, ' + (r.offset > 0 ? '+' : '') + r.offset + ' dB calibration"' : '') + '>' + Math.round(lvl) + ' dBm' + (r.offset ? '*' : '') + '</span>' +
                     '<span class="mono" style="text-align: right; color: var(--text-muted);">' + formatDurationCompact(r.seconds_ago) + '</span>' +
                     '</div>';
             }).join('');
@@ -3668,6 +3787,141 @@ HTML_TEMPLATE = """
             }
             el.innerHTML = html;
             item.hidden = false;
+        }
+
+        // Device Details > Live (see /api/device/{mac}/live, livesignal.py):
+        // every advertisement/frame of the last 60 s, per radio path.
+        const LIVE_WORDS = {
+            steady: ['Steady', 'holding still'], closer: ['Closer', 'signal is rising'],
+            further: ['Further', 'signal is falling'], moving: ['Moving', 'signal is jumping around'],
+            quiet: ['Quiet', 'nothing heard'], waiting: ['Listening', 'waiting for the first advert']
+        };
+        function liveSet(id, text) { const el = document.getElementById(id); if (el) el.textContent = text; }
+        function liveQuality(rssi) { return Math.max(0, Math.min(99, Math.round((rssi + 100) / 70 * 100))); }
+        function liveBar(rssi, median) {
+            const lo = -100, hi = -30, n = 24;
+            const frac = v => Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+            const on = Math.round(frac(rssi) * n);
+            const mid = median != null ? Math.round(frac(median) * n) : n;
+            let html = '<span class="live-bar">';
+            for (let i = 0; i < n; i++) html += '<i class="' + (i < on ? (i >= mid ? 'hi' : 'lo') : '') + '"></i>';
+            if (median != null) html += '<b style="left: calc(' + (frac(median) * 100).toFixed(1) + '% - 1px);" title="median"></b>';
+            return html + '</span>';
+        }
+        function liveTrace(samples, st, smooth) {
+            const W = 640, H = 150, win = 60, padR = 46;
+            if (!samples.length) return '';
+            const vals = samples.map(s => s[1]);
+            let lo = Math.min.apply(null, vals) - 4, hi = Math.max.apply(null, vals) + 6;
+            if (hi - lo < 18) { const mid = (hi + lo) / 2; lo = mid - 9; hi = mid + 9; }
+            const x = t => ((t + win) / win * (W - padR)).toFixed(1);
+            const y = v => (H - 6 - (v - lo) / (hi - lo) * (H - 16)).toFixed(1);
+            let d = '';
+            samples.forEach((s, i) => { d += (i ? ' H' + x(s[0]) + ' V' + y(s[1]) : 'M' + x(s[0]) + ' ' + y(s[1])); });
+            const last = samples[samples.length - 1];
+            d += ' H' + x(0);
+            const area = d + ' V' + H + ' H' + x(samples[0][0]) + ' Z';
+            let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+                '<defs><pattern id="liveHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hatch" x1="0" y1="0" x2="0" y2="7"/></pattern></defs>';
+            [-45, -30, -15].forEach(t => {
+                svg += '<line class="grid" x1="' + x(t) + '" x2="' + x(t) + '" y1="0" y2="' + H + '"/><text class="lbl" x="' + (Number(x(t)) + 3) + '" y="' + (H - 5) + '">' + t + 's</text>';
+            });
+            svg += '<path class="fill" d="' + area + '"/>';
+            if (st.median != null) {
+                const my = y(st.median);
+                svg += '<line class="med" x1="0" x2="' + (W - padR) + '" y1="' + my + '" y2="' + my + '"/>' +
+                    '<text class="medlbl" x="5" y="' + (Number(my) - 4) + '">MEDIAN ' + Math.round(st.median) + '</text>';
+            }
+            // Raw adverts as a faint step line, the smoothed signal on top.
+            let sm = '';
+            (smooth || []).forEach((p, i) => { sm += (i ? ' L' : 'M') + x(p[0]) + ' ' + y(Math.max(lo, Math.min(hi, p[1]))); });
+            svg += '<path class="ln' + (sm ? ' raw' : '') + '" d="' + d + '"/>';
+            if (sm) svg += '<path class="ln sm" d="' + sm + '"/>';
+            const shown = st.now != null ? st.now : last[1];
+            const vy = Math.max(12, Math.min(H - 12, Number(y(shown))));
+            svg += '<rect class="valbox" x="' + (W - padR + 4) + '" y="' + (vy - 11) + '" width="' + (padR - 8) + '" height="22" rx="2"/>' +
+                '<text class="valtxt" x="' + (W - padR / 2) + '" y="' + (vy + 5) + '" text-anchor="middle">' + Math.round(shown) + '</text>';
+            return svg + '</svg>';
+        }
+        // Demo mode (?demo=1): a made-up device walking past four listeners,
+        // so the panel can be seen and screenshotted without a real signal.
+        function liveDemoData() {
+            const now = Date.now() / 1000;
+            const paths = [
+                {path: 'ble', label: 'This unit (Bluetooth)', base: -64, rate: 9},
+                {path: 'ear:1:Garage', label: 'Garage', base: -71, rate: 6},
+                {path: 'ear:2:Barn', label: 'Barn', base: -82, rate: 4},
+                {path: 'ear:3:Workshop', label: 'Workshop', base: -77, rate: 5}
+            ];
+            const wave = t => 9 * Math.sin(t / 7) + 6 * Math.sin(t / 2.3) + (Math.sin(t * 3.7) > 0.93 ? 12 : 0);
+            const samples = [];
+            for (let i = 0; i < 60 * 8; i++) {
+                const ago = -60 + i / 8;
+                const t = now + ago;
+                samples.push([ago, Math.round(-64 + wave(t) + 2 * Math.sin(t * 11.3))]);
+            }
+            const vals = samples.map(x => x[1]).slice().sort((a, b) => a - b);
+            const median = vals[Math.floor(vals.length / 2)];
+            const recent = samples.slice(-80).map(x => x[1]), before = samples.slice(-240, -80).map(x => x[1]);
+            const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+            const trend = avg(recent) - avg(before);
+            const state = trend >= 4 ? 'closer' : trend <= -4 ? 'further' : (Math.max.apply(null, recent) - Math.min.apply(null, recent) > 14 ? 'moving' : 'steady');
+            const out = paths.map((p, k) => {
+                const r = Math.round(p.base + wave(now + k * 9));
+                return {path: p.path, label: p.label, ear: p.label, rssi: r, rate: p.rate + Math.round(Math.sin(now / 3 + k) * 2), seconds_ago: k === 3 && Math.sin(now / 20) > 0.6 ? 22 : 0.3, low: r - 8, high: r + 8};
+            }).sort((a, b) => b.rssi - a.rssi);
+            const smooth = samples.map((p, i) => { const w = samples.slice(Math.max(0, i - 4), i + 1).map(q => q[1]).sort((a, b) => a - b); return [p[0], w[w.length >> 1]]; });
+            return {smooth: smooth, stats: {now: samples[samples.length - 1][1], floor: vals[0], peak: vals[vals.length - 1], spread: vals[vals.length - 1] - vals[0], median: median, rate: 8, state: state}, samples: samples, paths: out};
+        }
+
+        async function fetchAndRenderLive(mac) {
+            if (!document.getElementById('live-panel')) return;
+            let data;
+            if (demoMode) {
+                data = liveDemoData();
+            } else try {
+                const r = await fetch('/api/device/' + encodeURIComponent(mac) + '/live');
+                if (!r.ok) return;
+                data = await r.json();
+            } catch (e) { return; }
+            if (mac !== currentDeviceMac) return;
+            const st = data.stats || {};
+            const paths = data.paths || [];
+            const word = LIVE_WORDS[st.state] || LIVE_WORDS.waiting;
+            const live = st.state && st.state !== 'quiet' && st.state !== 'waiting';
+            const stateEl = document.getElementById('live-state');
+            if (stateEl) stateEl.className = live ? 'live-on' : 'live-off';
+            const radios = Array.from(new Set(paths.map(p => p.path.startsWith('ear:') ? 'ears' : p.path)));
+            liveSet('live-radio', radios.length ? radios.map(r => ({ble: 'Bluetooth', wifi: 'Wi-Fi', rf: 'RTL-SDR', ears: 'Remote ears'})[r] || r).join(' + ') : 'listening');
+            liveSet('live-rate', (st.rate || 0) + '/s');
+            liveSet('live-npaths', paths.length ? (paths.length + (paths.length === 1 ? ' path' : ' paths')) : '');
+            liveSet('live-dbm', st.now != null ? st.now + ' dBm' : '— dBm');
+            liveSet('live-now', st.now != null ? st.now : '—');
+            liveSet('live-floor', st.floor != null ? st.floor : '—');
+            liveSet('live-peak', st.peak != null ? st.peak : '—');
+            liveSet('live-spread', st.spread != null ? '+' + st.spread : '—');
+            liveSet('live-win-title', 'SIGNAL   60 s   ADVERTS ' + (st.rate || 0) + '/s');
+            const wordEl = document.getElementById('live-word');
+            if (wordEl) {
+                wordEl.textContent = live || st.state === 'quiet' ? word[0] : '';
+                wordEl.className = 'live-word ' + (st.state || 'waiting');
+                wordEl.title = word[1];
+            }
+            const trace = document.getElementById('live-trace');
+            if (trace) trace.innerHTML = liveTrace(data.samples || [], st, data.smooth || []);
+            const list = document.getElementById('live-paths');
+            if (list) {
+                let html = paths.length ? '<span class="h first">Paths ' + paths.length + '</span><span class="h num">dBm</span><span class="h num wide">Rate</span><span class="h">Signal</span><span class="h num wide">Q</span>' : '';
+                paths.forEach(p => {
+                    const stale = p.seconds_ago > 15 ? ' stale' : '';
+                    html += '<span class="nm' + stale + '" title="' + escapeHtml((p.ear || p.label) + (stale ? ' (last heard ' + Math.round(p.seconds_ago) + ' s ago)' : '')) + '">' + escapeHtml(p.label) + '</span>' +
+                        '<span class="num' + stale + '">' + p.rssi + '</span>' +
+                        '<span class="num wide' + stale + '">' + p.rate + '/s</span>' +
+                        liveBar(p.rssi, st.median) +
+                        '<span class="num wide' + stale + '" title="signal quality 0-99">' + liveQuality(p.rssi) + '</span>';
+                });
+                list.innerHTML = html;
+            }
         }
 
         function stopLiveSignalPolling() {
@@ -4137,6 +4391,7 @@ SETTINGS_TEMPLATE = """
                 <a href="/all" class="nav-link">All devices</a>
                 <a href="/radar" class="nav-link">Radar</a>
                 <a href="/crowd" class="nav-link">Crowd</a>
+                <a href="/mesh" class="nav-link">Mesh</a>
                 <a href="/rf" class="nav-link">RF log</a>
                 <a href="/settings" class="nav-link active">Config</a>
             </nav>
@@ -4159,7 +4414,9 @@ SETTINGS_TEMPLATE = """
             <a href="#fastpair" data-tab="fastpair" onclick="switchTab('fastpair')">Fast Pair</a>
             <a href="#esp32" data-tab="esp32" onclick="switchTab('esp32')">ESP32 Scanner</a>
             <a href="#ears" data-tab="ears" onclick="switchTab('ears')">Ears</a>
-            <a href="#rtl433" data-tab="rtl433" onclick="switchTab('rtl433')">RTL-SDR</a>
+            <a href="#rtl433" data-tab="rtl433" onclick="switchTab('rtl433')">Radios (SDR)</a>
+            <a href="#mesh" data-tab="mesh" onclick="switchTab('mesh')">Mesh</a>
+            <a href="#sites" data-tab="sites" onclick="switchTab('sites')">Sites</a>
             <a href="#display" data-tab="display" onclick="switchTab('display')">Display</a>
             <a href="#export" data-tab="export" onclick="switchTab('export')">Export</a>
             <a href="#about" data-tab="about" onclick="switchTab('about')">About</a>
@@ -4238,6 +4495,13 @@ SETTINGS_TEMPLATE = """
                                 <div class="form-check-desc">Alert when monitored target exits range</div>
                             </div>
                         </label>
+                        <label class="form-check">
+                            <input type="checkbox" id="notify_watched_approach">
+                            <div>
+                                <div class="form-check-label">Watched Target Approaching</div>
+                                <div class="form-check-desc">Alert when a watched device's signal climbs 15 dB or more within 3 minutes, to -70 dBm or louder: someone carrying it is coming closer. At most once per half hour per device.</div>
+                            </div>
+                        </label>
                     </div>
                 </div>
 
@@ -4254,6 +4518,15 @@ SETTINGS_TEMPLATE = """
                     <div class="panel-body">
                         <div class="form-hint" style="margin-bottom: 0.5rem;">Alert immediately whenever a device of one of these types is detected, regardless of whether it's been categorized -- e.g. a Flipper Zero nearby is worth knowing about every time it reappears, not just once.</div>
                         <div id="type-alert-types" style="display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem;">Loading...</div>
+                        <div class="form-group" style="margin: 0.9rem 0 0;">
+                            <label class="form-label" for="min_alert_confidence">Minimum Confidence</label>
+                            <select id="min_alert_confidence" class="form-input" style="max-width: 22rem;">
+                                <option value="low">Low: every match</option>
+                                <option value="medium">Medium: skip guesses from a word in the name</option>
+                                <option value="high">High: registered IDs and exact protocols only</option>
+                            </select>
+                            <div class="form-hint">How sure BlueWatch must be of the type before it alerts. High = an ID registered to the maker or an exact protocol (Remote ID, AirTag, Flipper). Medium = a product name or a maker with many products. Low = a word in the name, a generic module, a guess. Drones and types you set by hand always alert. Each device's grade is on Device Details.</div>
+                        </div>
                     </div>
                 </div>
 
@@ -4320,6 +4593,28 @@ SETTINGS_TEMPLATE = """
                 </div>
 
                 <div class="panel">
+                    <div class="panel-header">Drones and Names</div>
+                    <div class="panel-body">
+                        <label class="form-check" style="margin-top: 0;">
+                            <input type="checkbox" id="drone_alert_enabled">
+                            <div>
+                                <div class="form-check-label">Drone Nearby</div>
+                                <div class="form-check-desc">Alert at once when any drone is heard, whatever the signal: Remote ID over Bluetooth or Wi-Fi, DJI DroneID, drone makers' address blocks, RC links. One more alert when three or more new drones show up within 10 minutes.</div>
+                            </div>
+                        </label>
+                        <div style="margin: 0.4rem 0 0 2rem;">
+                            <button type="button" class="btn" onclick="window.ui2AskNotify && window.ui2AskNotify(this)">Allow desktop alerts in this browser</button>
+                            <div class="form-check-desc">A warning box opens on every BlueWatch page. When the tab is in the background, the tab title flashes and, with desktop alerts allowed, a system notification brings it forward when clicked. Desktop alerts need HTTPS. Push alerts (ntfy) reach your phone either way.</div>
+                        </div>
+                        <div class="form-group" style="margin: 0.75rem 0 0;">
+                            <label class="form-label">Names to Watch For</label>
+                            <textarea class="form-input" id="watch_names" rows="3" placeholder="One name per line, e.g. veh* or MyCar" style="max-width: 420px;"></textarea>
+                            <div class="form-check-desc">Alert when a Bluetooth device or a Wi-Fi network (needs Wi-Fi ears) uses one of these names. Plain text matches the start of the name; * and ? match a whole name. Case is ignored. At least 2 letters or digits.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
                     <div class="panel-header">Wi-Fi Alerts</div>
                     <div class="panel-body">
                         <div class="form-group" style="margin-top: 0;">
@@ -4369,6 +4664,19 @@ SETTINGS_TEMPLATE = """
             <div class="page-header">
                 <div class="page-title">System Configuration</div>
                 <h1 class="page-heading">Operations</h1>
+            </div>
+
+            <div class="panel">
+                <div class="panel-header">Never store</div>
+                <div class="panel-body">
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: .5rem;">Addresses BlueWatch should never record: your own phones, a neighbour who asked, a whole maker's address block. One per line: a full address (AA:BB:CC:DD:EE:FF) or the first 3 to 5 bytes (AA:BB:CC). Text after # is a note. A listed device is not stored, not shown and never alerts.</p>
+                    <textarea class="form-input" id="exclude-list" rows="5" style="max-width: 32rem; font-family: var(--font-mono, monospace);" placeholder="AA:BB:CC:DD:EE:FF  # my phone&#10;F0:C8:8B           # a whole maker block"></textarea>
+                    <div style="margin-top: .5rem; display: flex; gap: .5rem; flex-wrap: wrap; align-items: center;">
+                        <button class="btn" type="button" onclick="saveExclude(false)">Save</button>
+                        <button class="btn" type="button" onclick="if (confirm('Delete every stored device on this list, with its history? This cannot be undone.')) saveExclude(true)">Save and delete stored matches</button>
+                        <span id="exclude-saved" class="form-check-desc"></span>
+                    </div>
+                </div>
             </div>
 
             <form id="operations-form">
@@ -4504,6 +4812,27 @@ SETTINGS_TEMPLATE = """
             </div>
 
             <div class="panel">
+                <div class="panel-header">HTTPS</div>
+                <div class="panel-body">
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: .6rem;">Serve the dashboard over HTTPS on its own port, beside plain HTTP (which the CYD display, ears and Home Assistant keep using). Browsers only allow desktop drone alerts on HTTPS. <b>Self-signed</b>: BlueWatch makes its own certificate; download it below and mark it trusted on each phone or PC, or accept the browser warning. <b>Own certificate</b>: paste one from Let's Encrypt (needs your own domain, DNS-01), <code>tailscale cert</code> (a *.ts.net name) or your own CA. A public CA cannot issue one for a 192.168.x.x address.</p>
+                    <div class="form-row">
+                        <div class="form-group"><label class="form-label">HTTPS</label><select class="form-input" id="tls-mode"><option value="off">Off</option><option value="self-signed">Self-signed</option><option value="own">Own certificate</option></select></div>
+                        <div class="form-group"><label class="form-label">Port</label><input class="form-input" id="tls-port" type="number" min="1" max="65535" style="width: 7rem;"></div>
+                    </div>
+                    <div id="tls-own" hidden>
+                        <div class="form-group"><label class="form-label">Certificate (PEM, with chain)</label><textarea class="form-input" id="tls-cert" rows="4" style="font-family: var(--font-mono, monospace); max-width: 36rem;" placeholder="-----BEGIN CERTIFICATE-----"></textarea></div>
+                        <div class="form-group"><label class="form-label">Private key (PEM)</label><textarea class="form-input" id="tls-key" rows="4" style="font-family: var(--font-mono, monospace); max-width: 36rem;" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></div>
+                    </div>
+                    <div style="display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: .4rem;">
+                        <button class="btn" type="button" onclick="saveTls(false)">Save</button>
+                        <button class="btn" type="button" id="tls-renew" onclick="saveTls(true)">New self-signed certificate</button>
+                        <a class="btn" id="tls-download" href="/api/tls/certificate.crt">Download certificate</a>
+                    </div>
+                    <div id="tls-status" class="form-check-desc" style="margin-top: .5rem;"></div>
+                </div>
+            </div>
+
+            <div class="panel">
                 <div class="panel-header">Identity Resolving Keys (IRK)</div>
                 <div class="panel-body">
                     <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 1rem;">Add an IRK from one of your own devices to cryptographically resolve its privacy-randomized address across rotations -- proof, not a name-matching guess. Only works for devices you hold the key for; there's no way to resolve a stranger's randomized address.</p>
@@ -4595,6 +4924,20 @@ SETTINGS_TEMPLATE = """
             </div>
 
             <div class="panel">
+                <div class="panel-header">Perimeter</div>
+                <div class="panel-body">
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: .5rem;">Put ears around the property (garage, barn, gate) and give each a zone and a ring below. BlueWatch's own radio is the inner zone named here. Alerts: something heard by an outer ear and then within 5 minutes by an inner one ("coming in"), and a never-seen device by an outer ear in the quiet hours. Categorized and watched devices are expected and do not alert.</p>
+                    <div class="form-row">
+                        <div class="form-group"><label class="form-label">This radio's zone</label><input class="form-input" id="per-main" placeholder="House" maxlength="30"></div>
+                        <div class="form-group"><label class="form-label">Quiet hours</label><select class="form-input" id="per-quiet-mode" onchange="perMode()" style="width: auto;"><option value="auto">Learned from this place</option><option value="manual">Set by hand</option></select></div>
+                        <div class="form-group" id="per-quiet-hours"><label class="form-label">From / to</label><span style="display:flex; gap:.3rem;"><select class="form-input" id="per-quiet-a" style="width: auto;"><option value="00">00:00</option><option value="01">01:00</option><option value="02">02:00</option><option value="03">03:00</option><option value="04">04:00</option><option value="05">05:00</option><option value="06">06:00</option><option value="07">07:00</option><option value="08">08:00</option><option value="09">09:00</option><option value="10">10:00</option><option value="11">11:00</option><option value="12">12:00</option><option value="13">13:00</option><option value="14">14:00</option><option value="15">15:00</option><option value="16">16:00</option><option value="17">17:00</option><option value="18">18:00</option><option value="19">19:00</option><option value="20">20:00</option><option value="21">21:00</option><option value="22">22:00</option><option value="23">23:00</option></select><select class="form-input" id="per-quiet-b" style="width: auto;"><option value="00">00:00</option><option value="01">01:00</option><option value="02">02:00</option><option value="03">03:00</option><option value="04">04:00</option><option value="05">05:00</option><option value="06">06:00</option><option value="07">07:00</option><option value="08">08:00</option><option value="09">09:00</option><option value="10">10:00</option><option value="11">11:00</option><option value="12">12:00</option><option value="13">13:00</option><option value="14">14:00</option><option value="15">15:00</option><option value="16">16:00</option><option value="17">17:00</option><option value="18">18:00</option><option value="19">19:00</option><option value="20">20:00</option><option value="21">21:00</option><option value="22">22:00</option><option value="23">23:00</option></select></span></div>
+                        <div class="form-group" style="align-self: flex-end;"><button class="btn" type="button" onclick="savePerimeter()">Save</button></div>
+                    </div>
+                    <div id="per-now" class="form-check-desc"></div>
+                </div>
+            </div>
+
+            <div class="panel">
                 <div class="panel-header">Extra listeners around the house</div>
                 <div class="panel-body">
                     <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 1rem;">An ear is another passive Bluetooth listener that reports what it hears to this BlueWatch: Home Assistant with its Bluetooth proxies (the <strong>BlueWatch Ears</strong> integration), a second Raspberry Pi running <code>bluewatch-ear</code>, or anything else that speaks the small ear API. Devices heard by an ear show up as normal, and Device Details shows which listener hears them loudest -- in practice, which room they are in. Ears only listen; nothing is ever transmitted.</p>
@@ -4629,7 +4972,16 @@ SETTINGS_TEMPLATE = """
         <div class="config-tab" id="tab-rtl433">
             <div class="page-header">
                 <div class="page-title">System Configuration</div>
-                <h1 class="page-heading">RTL-SDR</h1>
+                <h1 class="page-heading">Radios (SDR)</h1>
+            </div>
+
+            <div class="panel">
+                <div class="panel-header">Radios and their jobs</div>
+                <div class="panel-body">
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.75rem;">Every RTL-SDR and HackRF plugged into this host, and what each one does. Several can run at once, each with its own job. Receive only: BlueWatch starts only receiving tools for these radios (rtl_433) and never the HackRF's transmit tool. A HackRF needs the <code>hackrf</code> and <code>soapysdr-module-hackrf</code> packages.</p>
+                    <div id="sdr-list" style="font-size: 0.8rem;">Looking for radios…</div>
+                    <p style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem;">Changes apply within 30 seconds. <b>rtl_433</b> uses the frequencies below; <b>rtl_433 on 868 MHz</b> parks a second radio (or the HackRF) there so neither has to hop.</p>
+                </div>
             </div>
 
             <div class="panel">
@@ -4654,6 +5006,77 @@ SETTINGS_TEMPLATE = """
                         </select>
                     </div>
                     <p style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem;">Adds the frequencies wireless water, heat, gas and electricity meters send on to the hop list above. Each frequency gets an equal share of the dongle's time. Meters are shown by ID and maker only: their readings say when a home is in use, so BlueWatch never stores them. In North America, 868.3M in the list above can be removed.</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Mesh Tab -->
+        <div class="config-tab" id="tab-mesh">
+            <div class="page-header">
+                <div class="page-title">System Configuration</div>
+                <h1 class="page-heading">Mesh</h1>
+            </div>
+            <div class="panel">
+                <div class="panel-header">This node</div>
+                <div class="panel-body">
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.75rem;">BlueWatch works like a listening repeater or room server: it logs everything on the public Meshtastic and MeshCore channels, and you can reply from the Mesh page. Replies go out through your LoRa listener board (its own LoRa chip), or else your own Meshtastic or MeshCore node. Nothing is sent unless you press Send.</p>
+                    <div class="form-row">
+                        <div class="form-group"><label class="form-label">Node name</label><input class="form-input" id="mesh-node-name" maxlength="30" placeholder="BlueWatch"></div>
+                        <div class="form-group"><label class="form-label">Short name (4)</label><input class="form-input" id="mesh-short-name" maxlength="4" placeholder="BW" style="width: 6rem;"></div>
+                        <div class="form-group"><label class="form-label">Meshtastic node number</label><input class="form-input" id="mesh-node-id" readonly style="width: 9rem; font-family: var(--font-mono, monospace);"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="panel">
+                <div class="panel-header">Radio settings</div>
+                <div class="panel-body">
+                    <div class="form-row">
+                        <div class="form-group"><label class="form-label">Region</label><select class="form-input" id="mesh-region"></select></div>
+                        <div class="form-group"><label class="form-label">Meshtastic preset</label><select class="form-input" id="mesh-preset"></select></div>
+                        <div class="form-group"><label class="form-label">Meshtastic channel name</label><input class="form-input" id="mesh-channel" maxlength="11" placeholder="LongFast"></div>
+                    </div>
+                    <div id="mesh-custom" hidden style="margin-top: .5rem;">
+                        <div class="form-check-desc" style="margin-bottom: .4rem;">Rest of the world: the frequency, bandwidth (kHz), spreading factor and coding rate (5-8) your local meshes use.</div>
+                        <div class="form-row" data-net="meshtastic"><div class="form-group"><label class="form-label">Meshtastic MHz</label><input class="form-input mc-f"></div><div class="form-group"><label class="form-label">BW</label><input class="form-input mc-bw" style="width:6rem"></div><div class="form-group"><label class="form-label">SF</label><input class="form-input mc-sf" style="width:5rem"></div><div class="form-group"><label class="form-label">CR</label><input class="form-input mc-cr" style="width:5rem"></div></div>
+                        <div class="form-row" data-net="meshcore"><div class="form-group"><label class="form-label">MeshCore MHz</label><input class="form-input mc-f"></div><div class="form-group"><label class="form-label">BW</label><input class="form-input mc-bw" style="width:6rem"></div><div class="form-group"><label class="form-label">SF</label><input class="form-input mc-sf" style="width:5rem"></div><div class="form-group"><label class="form-label">CR</label><input class="form-input mc-cr" style="width:5rem"></div></div>
+                    </div>
+                    <div id="mesh-radios" class="form-check-desc" style="margin-top: .6rem; font-family: var(--font-mono, monospace);"></div>
+                    <div class="form-group" style="margin-top: .75rem;"><label class="form-label">TX key for LoRa boards on TCP</label><input class="form-input" id="mesh-tx-key" maxlength="40" placeholder="unchanged" style="max-width: 20rem;">
+                        <div class="form-check-desc">Only needed when a listener board is reached over Wi-Fi (tcp:). Set the same key on the board with <code>txkey &lt;key&gt;</code> over USB. Over USB no key is needed.</div></div>
+                    <button class="btn" type="button" onclick="saveMeshConfig()">Save</button> <span id="mesh-saved" class="form-check-desc"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Sites Tab -->
+        <div class="config-tab" id="tab-sites">
+            <div class="page-header">
+                <div class="page-title">System Configuration</div>
+                <h1 class="page-heading">Sites</h1>
+            </div>
+            <div class="panel">
+                <div class="panel-header">This BlueWatch as a site</div>
+                <div class="panel-body">
+                    <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: .5rem;">A cabin, a workshop or a relative's house can run its own BlueWatch and show up on your main one. Give this one a name and a site token, then add it on the main BlueWatch below with its address and the token. Each site keeps its own devices and alerts; the main one shows counts, open alerts and drones per site. Connect sites over a VPN (Tailscale, WireGuard), never through an open port.</p>
+                    <div class="form-row">
+                        <div class="form-group"><label class="form-label">Site name</label><input class="form-input" id="site-name" maxlength="40" placeholder="Cabin"></div>
+                        <div class="form-group" style="align-self: flex-end;"><button class="btn" type="button" onclick="saveSites({ site_name: document.getElementById('site-name').value })">Save name</button>
+                            <button class="btn" type="button" onclick="if (confirm('Make a new site token? The old one stops working.')) saveSites({ new_token: true })">New site token</button></div>
+                    </div>
+                    <div id="site-token" class="form-check-desc" style="font-family: var(--font-mono, monospace);"></div>
+                </div>
+            </div>
+            <div class="panel">
+                <div class="panel-header">Other sites</div>
+                <div class="panel-body">
+                    <div id="sites-list" style="font-size: .8rem;"></div>
+                    <div class="form-row" style="margin-top: .6rem;">
+                        <div class="form-group"><label class="form-label">Name</label><input class="form-input" id="site-new-name" maxlength="40" placeholder="Cabin"></div>
+                        <div class="form-group"><label class="form-label">Address</label><input class="form-input" id="site-new-url" placeholder="http://cabin-pi.tailnet.ts.net:8080" style="min-width: 18rem;"></div>
+                        <div class="form-group"><label class="form-label">Site token</label><input class="form-input" id="site-new-token" placeholder="bws_…"></div>
+                        <div class="form-group"><label class="form-label">HTTPS fingerprint (self-signed only)</label><input class="form-input" id="site-new-fp" placeholder="SHA-256, optional"></div>
+                        <div class="form-group" style="align-self: flex-end;"><button class="btn" type="button" onclick="addSite()">Add</button></div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -4766,6 +5189,13 @@ SETTINGS_TEMPLATE = """
                         Questions or interest? <a href="mailto:p0larpatch@proton.me" style="color: var(--accent-blue);">p0larpatch@proton.me</a>
                     </p>
                     <a href="https://github.com/PolarPatch/BlueWatch" target="_blank" rel="noopener" class="btn btn-primary" style="display: inline-block; text-decoration: none;">View on GitHub</a>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-body" style="padding: 1.25rem 1.5rem;">
+                    <h2 style="font-size: 0.9rem; margin-bottom: 0.75rem;">What's new</h2>
+                    <!--WHATS_NEW-->
                 </div>
             </div>
         </div>
@@ -4899,6 +5329,7 @@ SETTINGS_TEMPLATE = """
                 document.getElementById('new-device-threshold-field').style.display = data.notify_new_device ? 'block' : 'none';
                 document.getElementById('notify_watched_return').checked = data.notify_watched_return;
                 document.getElementById('notify_watched_leave').checked = data.notify_watched_leave;
+                document.getElementById('notify_watched_approach').checked = !!data.notify_watched_approach;
                 document.getElementById('watched_absence_minutes').value = data.watched_absence_minutes;
                 document.getElementById('watched_return_minutes').value = data.watched_return_minutes;
                 document.getElementById('heartbeat_url').value = data.heartbeat_url || '';
@@ -4915,6 +5346,9 @@ SETTINGS_TEMPLATE = """
                 document.getElementById('tracker_follow_min_minutes').value = data.tracker_follow_min_minutes || 20;
                 document.getElementById('tracker_follow_max_gap_minutes').value = data.tracker_follow_max_gap_minutes || 20;
                 document.getElementById('trusted_ssids').value = data.trusted_ssids || '';
+                document.getElementById('drone_alert_enabled').checked = data.drone_alert_enabled !== false;
+                document.getElementById('min_alert_confidence').value = data.min_alert_confidence || 'low';
+                document.getElementById('watch_names').value = data.watch_names || '';
                 document.getElementById('trusted_learn_days').value = (data.trusted_learn_days ?? 3);
                 document.getElementById('rf_jam_alert_enabled').checked = data.rf_jam_alert_enabled !== false;
                 document.getElementById('rf_jam_threshold_db').value = data.rf_jam_threshold_db || 10;
@@ -5004,6 +5438,7 @@ SETTINGS_TEMPLATE = """
                 new_device_threshold_minutes: parseInt(document.getElementById('new_device_threshold_minutes').value) || 0,
                 notify_watched_return: document.getElementById('notify_watched_return').checked,
                 notify_watched_leave: document.getElementById('notify_watched_leave').checked,
+                notify_watched_approach: document.getElementById('notify_watched_approach').checked,
                 watched_absence_minutes: parseInt(document.getElementById('watched_absence_minutes').value),
                 watched_return_minutes: parseInt(document.getElementById('watched_return_minutes').value),
                 heartbeat_url: document.getElementById('heartbeat_url').value,
@@ -5020,6 +5455,9 @@ SETTINGS_TEMPLATE = """
                 tracker_follow_min_minutes: parseInt(document.getElementById('tracker_follow_min_minutes').value) || 20,
                 tracker_follow_max_gap_minutes: parseInt(document.getElementById('tracker_follow_max_gap_minutes').value) || 20,
                 trusted_ssids: document.getElementById('trusted_ssids').value,
+                drone_alert_enabled: document.getElementById('drone_alert_enabled').checked,
+                min_alert_confidence: document.getElementById('min_alert_confidence').value,
+                watch_names: document.getElementById('watch_names').value,
                 trusted_learn_days: (() => { const v = parseInt(document.getElementById('trusted_learn_days').value); return isNaN(v) ? 3 : v; })(),
                 rf_jam_alert_enabled: document.getElementById('rf_jam_alert_enabled').checked,
                 rf_jam_threshold_db: parseInt(document.getElementById('rf_jam_threshold_db').value) || 10,
@@ -5462,7 +5900,26 @@ SETTINGS_TEMPLATE = """
             return Math.floor(seconds / 86400) + 'd ago';
         }
 
-        async function loadEars() {
+        function earWifi(rssi) {
+            if (rssi == null) return '';
+            const q = rssi >= -60 ? 'strong' : rssi >= -70 ? 'good' : rssi >= -80 ? 'weak' : 'very weak';
+            return ' · Wi-Fi ' + rssi + ' dBm (' + q + ')';
+        }
+        function earStats(e) {
+            return (e.devices_today || 0) + ' devices in 24 h · ' + (e.heard_total || 0).toLocaleString() + ' adverts total' +
+                earWifi((e.status || {}).wifi_rssi) +
+                (e.software ? ' · ' + earEsc(e.software) : '') + (e.last_address ? ' · from ' + earEsc(e.last_address) : '') +
+                ' · token …' + earEsc(e.token_hint);
+        }
+        function earState(e) {
+            const st = e.status || {};
+            if (!e.enabled) return 'paused';
+            if (st.online) return 'listening · ' + earAgo(st.seconds_since);
+            if (e.last_contact) return 'quiet · last ' + new Date(e.last_contact).toLocaleString();
+            return 'waiting for first contact';
+        }
+        let earsShape = null;
+        async function loadEars(statusOnly) {
             const el = document.getElementById('ears-list');
             if (!el) return;
             let data;
@@ -5471,28 +5928,60 @@ SETTINGS_TEMPLATE = """
                 data = await response.json();
             } catch (error) { return; }
             const rows = data.ears || [];
+            // what the fields and buttons show; the rest is patched in place
+            const shape = JSON.stringify([data.local_rssi_offset, rows.map(function(e) {
+                return [e.id, e.name, e.enabled, e.zone, e.ring, e.rssi_offsets, !!(e.status || {}).online,
+                        ((e.status || {}).listeners || []).map(function(l) { return l.name; })];
+            })]);
+            if (statusOnly && shape === earsShape) {
+                rows.forEach(function(e) {
+                    const s = el.querySelector('[data-ear-state="' + e.id + '"]');
+                    const t = el.querySelector('[data-ear-stats="' + e.id + '"]');
+                    if (s) s.textContent = '· ' + earState(e);
+                    if (t) t.innerHTML = earStats(e);
+                });
+                return;
+            }
+            if (statusOnly && el.contains(document.activeElement) &&
+                /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
+            earsShape = shape;
             if (!rows.length) {
                 el.innerHTML = '<span style="color: var(--text-muted);">No ears yet. Create a token below to add one.</span>';
                 return;
             }
-            el.innerHTML = rows.map(function(e) {
+            const calHint = '<div style="font-size: 0.72rem; color: var(--text-muted); padding-bottom: 0.5rem; border-bottom: 1px solid var(--border-color);">' +
+                '<strong style="color: var(--text-secondary);">Calibration</strong> · dB added to what a listener hears before Device Details picks the nearest one. ' +
+                'An ear with an amplifier or a better antenna reads louder than it is: give it a minus. Test with one device placed the same distance from two listeners. ' +
+                '<div style="margin-top: 0.35rem; display: flex; gap: 0.4rem; align-items: center;">This BlueWatch (own radio) ' + '<input type="number" step="1" min="-30" max="30" class="form-input" style="width: 3.8rem !important; min-width: 0 !important; padding: 0.1rem 0.3rem;" data-ear-local-cal="1" value="' + (data.local_rssi_offset || 0) + '" title="dB added before the nearest listener is picked">' + ' dB</div></div>';
+            el.innerHTML = calHint + rows.map(function(e) {
+                const offs = e.rssi_offsets || {};
                 const st = e.status || {};
                 let dot, state;
                 if (!e.enabled) { dot = 'var(--text-muted)'; state = 'paused'; }
                 else if (st.online) { dot = 'var(--accent-green, #3fb950)'; state = 'listening · ' + earAgo(st.seconds_since); }
                 else if (e.last_contact) { dot = 'var(--accent-amber, #d29922)'; state = 'quiet · last ' + new Date(e.last_contact).toLocaleString(); }
                 else { dot = 'var(--text-muted)'; state = 'waiting for first contact'; }
-                const listeners = (st.listeners || []).map(function(l) {
-                    return '<span style="display: inline-block; padding: 0.05rem 0.45rem; margin: 0.15rem 0.25rem 0 0; border: 1px solid var(--border-color); border-radius: 999px; opacity: ' + (l.seconds_since > 120 ? '0.55' : '1') + ';">' + earEsc(l.name) + '</span>';
+                const names = (st.listeners || []).map(function(l) { return l.name; });
+                // one listener that is the ear itself: the whole-ear field covers it
+                const perListener = names.length > 1 || Object.keys(offs).some(function(k) { return k && names.indexOf(k) < 0; });
+                Object.keys(offs).forEach(function(k) { if (k && names.indexOf(k) < 0) names.push(k); });
+                const listeners = names.map(function(name) {
+                    const l = (st.listeners || []).filter(function(x) { return x.name === name; })[0];
+                    return '<span style="display: inline-flex; gap: 0.3rem; align-items: center; padding: 0.05rem 0.2rem 0.05rem 0.45rem; margin: 0.15rem 0.25rem 0 0; border: 1px solid var(--border-color); border-radius: 999px; opacity: ' + (!l || l.seconds_since > 120 ? '0.55' : '1') + ';">' + earEsc(name) +
+                        (perListener && name !== 'ear' ? ' ' + '<input type="number" step="1" min="-30" max="30" class="form-input" style="width: 3.8rem !important; min-width: 0 !important; padding: 0.1rem 0.3rem;" data-ear-cal="' + e.id + '" data-ear-listener="' + earEsc(name) + '" value="' + (offs[name] || 0) + '" title="dB added before the nearest listener is picked">' : '') + '</span>';
                 }).join('');
                 return '<div style="display: flex; gap: 0.75rem; align-items: flex-start; justify-content: space-between; padding: 0.6rem 0; border-bottom: 1px solid var(--border-color);">' +
                     '<div style="min-width: 0;">' +
-                    '<div><span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: ' + dot + '; margin-right: 0.4rem;"></span><strong>' + earEsc(e.name) + '</strong> <span style="color: var(--text-muted);">· ' + earEsc(state) + '</span></div>' +
-                    '<div style="color: var(--text-muted); font-size: 0.72rem; margin-top: 0.2rem;">' +
-                    (e.devices_today || 0) + ' devices in 24 h · ' + (e.heard_total || 0).toLocaleString() + ' adverts total' +
-                    (e.software ? ' · ' + earEsc(e.software) : '') + (e.last_address ? ' · from ' + earEsc(e.last_address) : '') +
-                    ' · token …' + earEsc(e.token_hint) + '</div>' +
-                    (listeners ? '<div style="margin-top: 0.2rem; font-size: 0.72rem;">' + listeners + '</div>' : '') +
+                    '<div><span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: ' + dot + '; margin-right: 0.4rem;"></span><strong>' + earEsc(e.name) + '</strong> <span style="color: var(--text-muted);" data-ear-state="' + e.id + '">· ' + earEsc(state) + '</span></div>' +
+                    '<div style="color: var(--text-muted); font-size: 0.72rem; margin-top: 0.2rem;" data-ear-stats="' + e.id + '">' + earStats(e) + '</div>' +
+                    (perListener && listeners ? '<div style="margin-top: 0.2rem; font-size: 0.72rem;">Listeners ' + listeners + '</div>' : '') +
+                    '<div style="margin-top: 0.45rem; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; font-size: 0.72rem;"><span style="width: 5.5rem;">Zone</span>' +
+                    '<input class="form-input" style="width: 9rem; padding: 0.2rem 0.4rem;" data-ear-zone="' + e.id + '" value="' + earEsc(e.zone || '') + '" placeholder="Barn, Gate…">' +
+                    '<select class="form-input" style="padding: 0.2rem 0.4rem;" data-ear-ring="' + e.id + '">' +
+                    ['', 'outer', 'inner'].map(function(r) { return '<option value="' + r + '"' + ((e.ring || '') === r ? ' selected' : '') + '>' +
+                        (r === 'outer' ? 'Outer (edge of the property)' : r === 'inner' ? 'Inner (near the house)' : 'Not in the perimeter') + '</option>'; }).join('') +
+                    '</select></div>' +
+                    '<div style="margin-top: 0.35rem; display: flex; gap: 0.4rem; align-items: center; font-size: 0.72rem;"><span style="width: 5.5rem;">Calibration</span>' + '<input type="number" step="1" min="-30" max="30" class="form-input" style="width: 3.8rem !important; min-width: 0 !important; padding: 0.1rem 0.3rem;" data-ear-cal="' + e.id + '" data-ear-listener="" value="' + (offs[''] || 0) + '" title="dB added before the nearest listener is picked">' + ' dB</div>' +
                     '</div>' +
                     '<div style="display: flex; gap: 0.4rem; flex-shrink: 0;">' +
                     '<button class="btn" style="padding: 0.25rem 0.6rem;" data-ear-toggle="' + e.id + '" data-ear-enabled="' + (e.enabled ? '1' : '0') + '">' + (e.enabled ? 'Pause' : 'Resume') + '</button>' +
@@ -5501,6 +5990,30 @@ SETTINGS_TEMPLATE = """
             }).join('');
         }
 
+        document.addEventListener('change', async function(ev) {
+            if (ev.target.closest('[data-ear-local-cal]')) {
+                await fetch('/api/ears-local', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ offset: +ev.target.value || 0 }) });
+                showStatus('Calibration saved', 'success');
+                return;
+            }
+            const cal = ev.target.closest('[data-ear-cal]');
+            if (cal) {
+                const id = cal.getAttribute('data-ear-cal'), map = {};
+                document.querySelectorAll('[data-ear-cal]').forEach(function(i) {
+                    if (i.getAttribute('data-ear-cal') === id && +i.value) map[i.getAttribute('data-ear-listener')] = +i.value;
+                });
+                await fetch('/api/ears/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rssi_offsets: map }) });
+                showStatus('Calibration saved', 'success');
+                return;
+            }
+            const z = ev.target.closest('[data-ear-zone]'), r = ev.target.closest('[data-ear-ring]');
+            if (!z && !r) return;
+            const id = (z || r).getAttribute(z ? 'data-ear-zone' : 'data-ear-ring');
+            await fetch('/api/ears/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(z ? { zone: z.value } : { ring: r.value }) });
+            showStatus(z ? 'Zone saved' : 'Ring saved', 'success');
+            earsShape = null; loadEars();
+        });
         document.addEventListener('click', async function(ev) {
             const toggle = ev.target.closest('[data-ear-toggle]');
             const remove = ev.target.closest('[data-ear-remove]');
@@ -5549,7 +6062,8 @@ SETTINGS_TEMPLATE = """
 
         setInterval(function() {
             const tab = document.getElementById('tab-ears');
-            if (tab && tab.style.display === 'block' && !document.hidden) loadEars();
+            // status text only; the fields are redrawn just when they changed
+            if (tab && tab.style.display === 'block' && !document.hidden) loadEars(true);
         }, 5000);
 
         async function loadEsp32Settings() {
@@ -5592,6 +6106,147 @@ SETTINGS_TEMPLATE = """
                 document.getElementById('rtl433-meters').value = data.meters || 'off';
             } catch (error) { /* leave fields as-is */ }
         }
+
+        // ---- Sites ----
+        var sitesData = { sites: [] };
+        function sitesShow(d) { sitesData = d; if (!document.getElementById('site-name')) return;
+            document.getElementById('site-name').value = d.site_name || '';
+            if (d.token) document.getElementById('site-token').textContent = 'New site token (shown once, copy it now): ' + d.token;
+            else document.getElementById('site-token').textContent = d.token_set ? 'A site token is set.' : 'No site token yet: other BlueWatch installations cannot read this one.';
+            document.getElementById('sites-list').innerHTML = !d.sites.length ? '<div class="form-check-desc">No other sites yet.</div>' :
+                d.sites.map(function (x, i) { var sm = x.summary || {};
+                    return '<div style="display:flex; justify-content:space-between; gap:.5rem; padding:.4rem 0; border-bottom:1px solid var(--border-color);"><div><b>' + sdrEsc(x.name) + '</b> · ' + sdrEsc(x.url) +
+                        '<div class="form-check-desc">' + (x.state === 'online' ? 'online · ' + (Number(sm.active_today) || 0) + ' devices today · ' + ((sm.alerts || []).length) + ' open alerts' : sdrEsc(x.state || 'not checked yet') + (x.error ? ' · ' + sdrEsc(x.error) : '')) + '</div></div>' +
+                        '<button class="btn" type="button" onclick="removeSite(' + i + ')">Remove</button></div>'; }).join(''); }
+        function saveSites(body) { return fetch('/api/sites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+            .then(function (r) { return r.json(); }).then(sitesShow); }
+        function addSite() { var list = sitesData.sites.map(function (x) { return { id: x.id, name: x.name, url: x.url }; });
+            list.push({ name: document.getElementById('site-new-name').value, url: document.getElementById('site-new-url').value, token: document.getElementById('site-new-token').value,
+                fingerprint: document.getElementById('site-new-fp').value });
+            saveSites({ sites: list }).then(function () { ['site-new-name', 'site-new-url', 'site-new-token', 'site-new-fp'].forEach(function (k) { document.getElementById(k).value = ''; }); }); }
+        function removeSite(i) { var list = sitesData.sites.map(function (x) { return { id: x.id, name: x.name, url: x.url }; }); list.splice(i, 1); saveSites({ sites: list }); }
+        fetch('/api/sites').then(function (r) { return r.json(); }).then(sitesShow).catch(function () {});
+        // ---- Perimeter ----
+        function perShow(d) { if (!document.getElementById('per-main')) return;
+            document.getElementById('per-main').value = d.main_zone || '';
+            var auto = !d.quiet || d.quiet === 'auto', q = (auto ? d.quiet_now : d.quiet || '23-06').split('-');
+            document.getElementById('per-quiet-mode').value = auto ? 'auto' : 'manual';
+            document.getElementById('per-quiet-a').value = q[0]; document.getElementById('per-quiet-b').value = q[1]; perMode();
+            var z = d.zones || []; document.getElementById('per-now').textContent = !d.active ? 'Not active: give at least one ear the outer ring.' :
+                (z.length ? 'Last 5 minutes: ' + z.map(function (x) { return x.zone + ' ' + x.devices; }).join(' · ') : 'Nothing heard in the last 5 minutes.'); }
+        fetch('/api/perimeter').then(function (r) { return r.json(); }).then(perShow).catch(function () {});
+        function savePerimeter() { fetch('/api/perimeter', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ main_zone: document.getElementById('per-main').value,
+                quiet: document.getElementById('per-quiet-mode').value === 'auto' ? 'auto' : document.getElementById('per-quiet-a').value + '-' + document.getElementById('per-quiet-b').value }) })
+            .then(function (r) { return r.json(); }).then(function (d) { if (d.error) alert(d.error); else perShow(d); }); }
+        // Learned: the hours are shown (greyed) but set by BlueWatch from the
+        // quietest stretch of the last 14 days.
+        function perMode() { var auto = document.getElementById('per-quiet-mode').value === 'auto';
+            ['per-quiet-a', 'per-quiet-b'].forEach(function (k) { document.getElementById(k).disabled = auto; });
+            document.getElementById('per-quiet-hours').title = auto ? 'Learned: the quietest hours of the last 14 days, updated every 6 hours' : ''; }
+        // ---- HTTPS ----
+        function tlsShow(d) {
+            if (!document.getElementById('tls-mode')) return;
+            document.getElementById('tls-mode').value = d.mode; document.getElementById('tls-port').value = d.port;
+            document.getElementById('tls-own').hidden = d.mode !== 'own';
+            document.getElementById('tls-renew').hidden = d.mode !== 'self-signed';
+            document.getElementById('tls-download').hidden = d.mode !== 'self-signed';
+            var c = d.certificate || {}, link = 'https://' + location.hostname + ':' + d.port + '/';
+            document.getElementById('tls-status').innerHTML = d.mode === 'off' ? 'HTTPS is off.' :
+                (d.running ? 'Running: <a href="' + link + '">' + link + '</a>' : 'Not running.') +
+                (c.expires ? '<br>' + c.subject + ' · valid until ' + new Date(c.expires).toLocaleDateString() + (c.names && c.names.length ? '<br>Names: ' + c.names.join(', ') : '') : '');
+        }
+        fetch('/api/tls').then(function (r) { return r.json(); }).then(tlsShow).catch(function () {});
+        document.addEventListener('change', function (e) { if (e.target && e.target.id === 'tls-mode') { var m = e.target.value;
+            document.getElementById('tls-own').hidden = m !== 'own'; document.getElementById('tls-renew').hidden = m !== 'self-signed'; } });
+        function saveTls(renew) {
+            var body = { mode: document.getElementById('tls-mode').value, port: document.getElementById('tls-port').value, renew: renew,
+                cert: document.getElementById('tls-cert').value, key: document.getElementById('tls-key').value };
+            fetch('/api/tls', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                .then(function (r) { return r.json(); }).then(function (d) {
+                    if (d.error) { document.getElementById('tls-status').textContent = d.error; return; }
+                    document.getElementById('tls-cert').value = ''; document.getElementById('tls-key').value = ''; tlsShow(d); });
+        }
+        // ---- Never store ----
+        fetch('/api/exclude').then(function (r) { return r.json(); }).then(function (d) { var t = document.getElementById('exclude-list'); if (t) t.value = d.text || ''; }).catch(function () {});
+        function saveExclude(purge) {
+            fetch('/api/exclude', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: document.getElementById('exclude-list').value, purge: purge }) })
+                .then(function (r) { return r.json(); }).then(function (d) {
+                    document.getElementById('exclude-saved').textContent = d.error || ('Saved: ' + d.full + ' addresses, ' + d.blocks + ' blocks' + (purge ? ', ' + d.removed + ' stored devices deleted' : '') + '.'); });
+        }
+        // ---- Mesh config ----
+        function meshFill(d) {
+            var c = d.config || {};
+            document.getElementById('mesh-node-name').value = c.node_name || '';
+            document.getElementById('mesh-short-name').value = c.short_name || '';
+            document.getElementById('mesh-node-id').value = c.node_id_text || '';
+            document.getElementById('mesh-channel').value = c.meshtastic_channel || '';
+            document.getElementById('mesh-region').innerHTML = (d.regions || []).map(function (r) { return '<option value="' + r.id + '"' + (r.id === c.region ? ' selected' : '') + '>' + r.label + '</option>'; }).join('');
+            document.getElementById('mesh-preset').innerHTML = (d.presets || []).map(function (p) { return '<option' + (p === c.meshtastic_preset ? ' selected' : '') + '>' + p + '</option>'; }).join('');
+            document.getElementById('mesh-custom').hidden = c.region !== 'OTHER';
+            ['meshtastic', 'meshcore'].forEach(function (n) { var row = document.querySelector('#mesh-custom [data-net="' + n + '"]'), v = c['custom_' + n] || {};
+                row.querySelector('.mc-f').value = v.freq || ''; row.querySelector('.mc-bw').value = v.bw || ''; row.querySelector('.mc-sf').value = v.sf || ''; row.querySelector('.mc-cr').value = v.cr || ''; });
+            var r = d.radios || {};
+            document.getElementById('mesh-radios').innerHTML = Object.keys(r).map(function (k) { var x = r[k];
+                return k + ': ' + x.freq + ' MHz · BW ' + x.bw + ' kHz · SF' + x.sf + ' · CR 4/' + x.cr + ' · sync 0x' + x.sync.toString(16).toUpperCase(); }).join('<br>') +
+                (c.tx_key_set ? '<br>TX key set' : '');
+        }
+        function loadMeshConfig() { fetch('/api/mesh/config').then(function (r) { return r.json(); }).then(meshFill).catch(function () {}); }
+        document.addEventListener('change', function (e) { if (e.target && e.target.id === 'mesh-region') document.getElementById('mesh-custom').hidden = e.target.value !== 'OTHER'; });
+        function saveMeshConfig() {
+            var body = { node_name: document.getElementById('mesh-node-name').value, short_name: document.getElementById('mesh-short-name').value,
+                meshtastic_channel: document.getElementById('mesh-channel').value, region: document.getElementById('mesh-region').value,
+                meshtastic_preset: document.getElementById('mesh-preset').value };
+            var key = document.getElementById('mesh-tx-key').value; if (key) body.tx_key = key;
+            if (body.region === 'OTHER') ['meshtastic', 'meshcore'].forEach(function (n) { var row = document.querySelector('#mesh-custom [data-net="' + n + '"]');
+                body['custom_' + n] = { freq: row.querySelector('.mc-f').value, bw: row.querySelector('.mc-bw').value, sf: row.querySelector('.mc-sf').value, cr: row.querySelector('.mc-cr').value }; });
+            fetch('/api/mesh/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                .then(function (r) { return r.json(); }).then(function (d) {
+                    document.getElementById('mesh-saved').textContent = d.error ? d.error : 'Saved. LoRa boards on USB get the new settings within 15 seconds.';
+                    if (!d.error) { meshFill(d); document.getElementById('mesh-tx-key').value = ''; } });
+        }
+        loadMeshConfig();
+        // ---- Radios (SDR): list, role per radio, sweep levels ----
+        function sdrEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+        async function loadSdr() {
+            var box = document.getElementById('sdr-list');
+            if (!box) return;
+            try {
+                var d = await (await fetch('/api/sdr')).json();
+                if (!d.devices.length) {
+                    box.innerHTML = '<div style="color: var(--text-muted);">No RTL-SDR or HackRF found on USB. With a single RTL-SDR in a container, rtl_433 still runs with the settings below.</div>';
+                } else {
+                    box.innerHTML = '<table class="device-table" style="width:100%"><thead><tr><th>Radio</th><th>Serial</th><th>Job</th><th>State</th></tr></thead><tbody>' +
+                        d.devices.map(function (x) {
+                            var opts = d.roles
+                                .map(function (r) { return '<option value="' + r.role + '"' + (r.role === x.role ? ' selected' : '') + '>' + sdrEsc(r.label) + '</option>'; }).join('');
+                            return '<tr><td>' + sdrEsc(x.label) + (x.port ? '<div style="font-size:.65rem;color:var(--text-muted)">USB port ' + sdrEsc(x.port) + '</div>' : '') +
+                                '</td><td style="font-family: var(--font-mono, monospace)">' + sdrEsc(x.serial || ('#' + x.index)) +
+                                (x.shared_serial ? '<div style="font-size:.65rem;color:var(--text-muted);font-family:inherit">Same serial as another radio: kept apart by USB port. ' +
+                                    '<button type="button" class="btn sdr-serial" data-key="' + sdrEsc(x.key) + '" style="font-size:.65rem;padding:.1rem .4rem">Give it its own serial</button></div>' : '') +
+                                '</td><td><select class="form-input sdr-role" data-key="' + sdrEsc(x.key) + '">' + opts + '</select></td><td>' +
+                                sdrEsc(x.state || '–') + (x.error ? '<div style="font-size:.65rem;color:var(--text-muted)">' + sdrEsc(x.error) + '</div>' : '') + '</td></tr>';
+                        }).join('') + '</tbody></table>';
+                }
+            } catch (e) { box.textContent = 'Could not read the radio list.'; }
+        }
+        document.addEventListener('click', async function (e) {
+            var b = e.target.closest && e.target.closest('.sdr-serial'); if (!b) return;
+            if (!confirm('Write a new serial into this RTL-SDR? rtl_433 pauses for a few seconds. Afterwards, unplug the radio and plug it in again.')) return;
+            b.disabled = true; b.textContent = 'Writing...';
+            try {
+                var r = await (await fetch('/api/sdr/serial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: b.getAttribute('data-key') }) })).json();
+                alert(r.message || r.error || 'Done');
+            } catch (err) { alert('Could not reach BlueWatch.'); }
+            loadSdr();
+        });
+        document.addEventListener('change', async function (e) {
+            var sel = e.target.closest && e.target.closest('.sdr-role'); if (!sel) return;
+            var body = {}; body[sel.getAttribute('data-key')] = sel.value;
+            await fetch('/api/sdr/roles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            setTimeout(loadSdr, 500);
+        });
+        loadSdr(); setInterval(loadSdr, 10000);
 
         async function saveRtl433Settings() {
             const enabled = document.getElementById('rtl433-enabled').checked;
@@ -5888,6 +6543,7 @@ ABOUT_TEMPLATE = """
         .capability-icon { font-size: 1.25rem; margin-bottom: 0.5rem; }
         .capability-name { font-size: 0.7rem; font-weight: 600;  letter-spacing: 0.05em; margin-bottom: 0.25rem; }
         .capability-desc { font-size: 0.65rem; color: var(--text-muted); }
+        html[data-theme^="contrast"] .capability-icon { filter: grayscale(1); }
 
         .warning { background: rgba(220, 38, 38, 0.1); border: 1px solid var(--accent-red); border-radius: 6px; padding: 1rem; margin-top: 1rem; }
         .warning-title { color: var(--accent-red); font-size: 0.7rem;  letter-spacing: 0.1em; margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.5rem; }
@@ -5910,6 +6566,7 @@ ABOUT_TEMPLATE = """
                 <a href="/all" class="nav-link">All devices</a>
                 <a href="/radar" class="nav-link">Radar</a>
                 <a href="/crowd" class="nav-link">Crowd</a>
+                <a href="/mesh" class="nav-link">Mesh</a>
                 <a href="/rf" class="nav-link">RF log</a>
                 <a href="/settings" class="nav-link">Config</a>
             </nav>
@@ -5921,13 +6578,13 @@ ABOUT_TEMPLATE = """
         <div class="hero">
             <div class="hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10-5 5V2l5 5L7 17"/></svg></div>
             <h1 class="hero-title">Blue<span>Watch</span></h1>
-            <p class="hero-tagline">Bluetooth Reconnaissance Framework</p>
+            <p class="hero-tagline">Passive Radio Neighbourhood Monitor</p>
         </div>
 
         <div class="panel">
             <div class="panel-header">Mission Brief</div>
             <div class="panel-body">
-                <p>BlueWatch is a passive Bluetooth reconnaissance tool designed for authorized security assessments and research. It enables operators to identify, classify, and track Bluetooth-enabled devices within radio range.</p>
+                <p>BlueWatch is a passive radio monitor for authorized security assessments, research and your own surroundings. It identifies and classifies the Bluetooth devices in range, and since 2.0 also listens with RTL-SDR and HackRF radios (433/868 MHz), LoRa listener boards (Meshtastic, MeshCore, LoRaWAN, APRS), Wi-Fi ears and extra ears around the property. Receive only: no SDR ever transmits.</p>
                 <p>Developed in response to the <a href="https://whisperpair.eu/">WhisperPair vulnerability</a> (CVE-2025-36911), this framework demonstrates the surveillance potential of Bluetooth metadata collection.</p>
             </div>
         </div>
@@ -5943,31 +6600,51 @@ ABOUT_TEMPLATE = """
                     </div>
                     <div class="capability">
                         <div class="capability-icon">🔍</div>
-                        <div class="capability-name">OUI Lookup</div>
-                        <div class="capability-desc">Vendor identification</div>
+                        <div class="capability-name">Device Types</div>
+                        <div class="capability-desc">Vendor and type recognition</div>
                     </div>
                     <div class="capability">
-                        <div class="capability-icon">📊</div>
-                        <div class="capability-name">Pattern Intel</div>
-                        <div class="capability-desc">Behavioral analysis</div>
+                        <div class="capability-icon">📻</div>
+                        <div class="capability-name">SDR Radios</div>
+                        <div class="capability-desc">RTL-SDR + HackRF, receive only</div>
+                    </div>
+                    <div class="capability">
+                        <div class="capability-icon">📶</div>
+                        <div class="capability-name">Band Monitor</div>
+                        <div class="capability-desc">Noise floor and jamming alert</div>
+                    </div>
+                    <div class="capability">
+                        <div class="capability-icon">🛰</div>
+                        <div class="capability-name">LoRa Mesh</div>
+                        <div class="capability-desc">Meshtastic, MeshCore, APRS</div>
+                    </div>
+                    <div class="capability">
+                        <div class="capability-icon">👂</div>
+                        <div class="capability-name">Ears</div>
+                        <div class="capability-desc">More listeners, zones, perimeter</div>
+                    </div>
+                    <div class="capability">
+                        <div class="capability-icon">📺</div>
+                        <div class="capability-name">Wi-Fi Ears</div>
+                        <div class="capability-desc">Attack tools and Remote ID</div>
+                    </div>
+                    <div class="capability">
+                        <div class="capability-icon">🚁</div>
+                        <div class="capability-name">Drone Warning</div>
+                        <div class="capability-desc">Position and pilot</div>
                     </div>
                     <div class="capability">
                         <div class="capability-icon">🔔</div>
                         <div class="capability-name">Alert System</div>
                         <div class="capability-desc">Push notifications</div>
                     </div>
-                    <div class="capability">
-                        <div class="capability-icon">⭐</div>
-                        <div class="capability-name">Target Watch</div>
-                        <div class="capability-desc">Priority tracking</div>
-                    </div>
-                    <div class="capability">
-                        <div class="capability-icon">🔐</div>
-                        <div class="capability-name">MAC Filter</div>
-                        <div class="capability-desc">Randomized detection</div>
-                    </div>
                 </div>
             </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">What's New</div>
+            <div class="panel-body"><!--WHATS_NEW--></div>
         </div>
 
         <div class="panel">
@@ -5980,7 +6657,7 @@ ABOUT_TEMPLATE = """
             </div>
         </div>
 
-        <div class="version">v0.5.0 // BUILD 2026.01</div>
+        <div class="version">v<!--VERSION--> // <a href="https://github.com/PolarPatch/BlueWatch" target="_blank" rel="noopener" style="color: inherit;">GitHub</a></div>
     </main>
 
     
@@ -6684,11 +7361,12 @@ LIVE_TEMPLATE = """
         }
 
         .device-table td {
-            padding: 0.6rem 0.75rem;
+            padding: 0.45rem 0.75rem 0.4rem;
             font-size: 0.8rem;
             border-bottom: 1px solid var(--border-color);
             vertical-align: middle;
         }
+        .device-table td.rssi-value { white-space: nowrap; }
 
         .device-table tr:hover {
             background: var(--bg-hover);
@@ -6773,6 +7451,15 @@ LIVE_TEMPLATE = """
             background: var(--accent-blue);
             color: white;
         }
+
+        /* Class: a thin line in the class colour, then the name; no box. */
+        .device-table .cls { display: inline-flex; align-items: center; border-left: 2px solid var(--cc, #6b7280); padding: 0.05rem 0 0.05rem 0.55rem; font-size: 0.8rem; white-space: nowrap; }
+        .device-table .cls .cls-name { color: var(--text-primary); }
+        .device-table .cls .watched-star { margin-right: 0.3rem; }
+        /* Category: quiet text with its path. */
+        .device-table .grp { color: var(--text-secondary); font-size: 0.78rem; cursor: pointer; }
+        .device-table .grp:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
+        .device-table .grp-none { color: var(--text-muted); }
 
         .type-badge {
             display: inline-flex;
@@ -6946,6 +7633,64 @@ LIVE_TEMPLATE = """
         /* Heatmaps */
         .heatmap-section {
             margin-top: 1rem;
+        }
+
+        /* Device Details > Live: NOW / FLOOR / PEAK / SPREAD tiles, a 60 s
+           trace in a little OS window, a headline state and one row per
+           radio path (livesignal.py). Look after SquachWatch-CYD's sensing
+           screen (ideas only). */
+        .live-panel { --live-hot: #ec4899; margin: 0 0 1rem; border: 1px solid var(--border-color); border-radius: 8px; padding: 0.6rem 0.7rem 0.7rem; background: var(--bg-tertiary); }
+        .live-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1rem; font-family: var(--font-mono, monospace); font-size: 0.74rem; letter-spacing: 0.04em; color: var(--text-secondary); margin-bottom: 0.55rem; text-transform: uppercase; }
+        .live-head .live-on { color: var(--accent-green); font-weight: 700; }
+        .live-head .live-on::before, .live-head .live-off::before { content: ''; display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: currentColor; margin-right: 0.4rem; vertical-align: 0.02rem; }
+        .live-head .live-on::before { box-shadow: 0 0 6px currentColor; }
+        .live-head .live-off { color: var(--text-muted); font-weight: 700; }
+        .live-head .live-dbm { margin-left: auto; color: var(--text-primary); font-weight: 700; }
+        .live-top { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.45rem; margin-bottom: 0.5rem; }
+        .live-tile { border: 2px solid var(--border-color); border-radius: 3px; padding: 0.2rem 0.4rem 0.3rem; text-align: center; background: var(--bg-primary); position: relative; }
+        .live-tile::after { content: ''; position: absolute; top: -2px; right: -2px; width: 0.45rem; height: 0.45rem; border-top: 2px solid var(--text-muted); border-right: 2px solid var(--text-muted); }
+        .live-tile .k { font-family: var(--font-mono, monospace); font-size: 0.62rem; letter-spacing: 0.1em; color: var(--text-secondary); }
+        .live-tile .v { font-family: var(--font-mono, monospace); font-size: 1.9rem; font-weight: 800; line-height: 1.05; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+        .live-tile.floor .v { color: var(--accent-blue); }
+        .live-tile.peak .v { color: var(--accent-amber); }
+        .live-tile.spread .v { color: var(--accent-green); }
+        .live-win { border: 2px solid var(--border-color); border-radius: 3px; background: var(--bg-primary); overflow: hidden; }
+        .live-win-title { display: flex; justify-content: space-between; align-items: center; padding: 0.1rem 0.4rem; font-family: var(--font-mono, monospace); font-size: 0.62rem; letter-spacing: 0.06em; color: var(--bg-primary); background: linear-gradient(90deg, var(--accent-blue), var(--live-hot)); }
+        .live-win-title::after { content: ''; width: 0.5rem; height: 0.5rem; border: 1.5px solid var(--bg-primary); }
+        .live-trace { height: 150px; }
+        .live-trace svg { width: 100%; height: 100%; display: block; }
+        .live-trace .ln { fill: none; stroke: var(--accent-blue); stroke-width: 2; }
+        .live-trace .ln.raw { stroke-width: 1; opacity: 0.35; }
+        .live-trace .ln.sm { stroke-width: 2.5; stroke-linejoin: round; }
+        .live-trace .fill { fill: url(#liveHatch); stroke: none; }
+        .live-trace .hatch { stroke: var(--live-hot); stroke-width: 1.2; opacity: 0.55; }
+        .live-trace .med { stroke: var(--accent-amber); stroke-width: 1.5; stroke-dasharray: 5 4; }
+        .live-trace .grid { stroke: var(--border-color); stroke-width: 1; }
+        .live-trace .lbl { fill: var(--text-muted); font-size: 10px; font-family: monospace; }
+        .live-trace .medlbl { fill: var(--accent-amber); font-size: 10px; font-family: monospace; font-weight: 700; }
+        .live-trace .pk { fill: none; stroke: var(--text-primary); stroke-width: 1.3; }
+        .live-trace .valbox { fill: var(--bg-primary); stroke: var(--live-hot); stroke-width: 1.5; }
+        .live-trace .valtxt { fill: var(--text-primary); font-size: 13px; font-weight: 800; font-family: monospace; }
+        .live-word { font-size: 0.66rem; letter-spacing: 0.08em; padding: 0 0.4rem; border-radius: 3px; border: 1px solid var(--border-color); color: var(--text-muted); }
+        .live-word:empty { display: none; }
+        .live-word.closer, .live-word.moving { color: var(--live-hot); border-color: var(--live-hot); }
+        .live-word.further { color: var(--accent-amber); border-color: var(--accent-amber); }
+        .live-paths { display: grid; grid-template-columns: minmax(6rem, 1.3fr) max-content max-content minmax(8rem, 2.4fr) max-content; gap: 0.3rem 0.8rem; align-items: center; font-family: var(--font-mono, monospace); font-size: 0.82rem; }
+        .live-paths .h { font-size: 0.66rem; letter-spacing: 0.08em; color: var(--text-secondary); text-transform: uppercase; }
+        .live-paths .h.first { background: var(--accent-blue); color: var(--bg-primary); padding: 0 0.35rem; border-radius: 2px; }
+        .live-paths .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); text-transform: uppercase; border-left: 3px solid var(--accent-blue); padding-left: 0.35rem; }
+        .live-paths .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+        .live-paths .stale, .live-paths .nm.stale { color: var(--text-muted); border-left-color: var(--border-color); }
+        .live-bar { display: flex; gap: 2px; position: relative; height: 0.85rem; }
+        .live-bar i { flex: 1; background: var(--border-color); border-radius: 1px; opacity: 0.6; }
+        .live-bar i.lo { background: var(--accent-blue); opacity: 1; }
+        .live-bar i.hi { background: var(--live-hot); opacity: 1; }
+        .live-bar b { position: absolute; top: -3px; bottom: -3px; width: 3px; background: var(--accent-amber); border-radius: 1px; }
+        @media (max-width: 600px) {
+            .live-top { grid-template-columns: repeat(2, 1fr); }
+            .live-tile .v { font-size: 1.5rem; }
+            .live-paths { grid-template-columns: minmax(5rem, 1fr) max-content minmax(5rem, 1.6fr); }
+            .live-paths .wide { display: none; }
         }
 
         .heatmap-title {
@@ -7166,6 +7911,7 @@ LIVE_TEMPLATE = """
                 <a href="/all" class="nav-link">All devices</a>
                 <a href="/radar" class="nav-link">Radar</a>
                 <a href="/crowd" class="nav-link">Crowd</a>
+                <a href="/mesh" class="nav-link">Mesh</a>
                 <a href="/rf" class="nav-link">RF log</a>
                 <a href="/settings" class="nav-link">Config</a>
             </nav>
@@ -7186,7 +7932,7 @@ LIVE_TEMPLATE = """
                 </div>
             </div>
 
-            <div class="panel">
+            <div class="panel" hidden>
                 <div class="panel-header">Search</div>
                 <input type="text" class="search-input" id="search" placeholder="Search MAC, vendor or identifier..." style="width: 100%; font-size: 0.75rem;">
                 <div id="time-range" style="margin-top: 0.5rem;">
@@ -7201,7 +7947,7 @@ LIVE_TEMPLATE = """
                 </div>
             </div>
 
-            <div class="panel">
+            <div class="panel" hidden>
                 <div class="panel-header">Scan Unit (Batch)</div>
                 <div style="display: flex; flex-direction: column; gap: 0.5rem;">
                     <button class="btn" id="batch-scan-btn" onclick="startBatchScan()" style="width: 100%; font-size: 0.75rem;" title="Runs Scan Unit (active GATT read) against every currently-visible Unknown device, one at a time, with a short timeout per device -- most will not answer (out of range, or an iPhone ignoring the connection), so this moves on fast rather than waiting out the full single-scan timeout on each.">⚡ Scan Unknown Devices</button>
@@ -7221,18 +7967,43 @@ LIVE_TEMPLATE = """
         </aside>
 
         <main class="content">
-            <div class="stat-pair">
-                <div class="stat-card stat-box stat-numbers">
+            <section class="stat-card dayring ui2-big" id="dayring">
+                <div class="dr-head">
+                    <span class="stat-cap">The day around you &middot; today vs usual</span>
+                    <span class="dr-btns">
+                        <button type="button" class="dr-btn" id="dr-toggle" aria-expanded="true" aria-controls="dr-body">HIDE &#10005;</button>
+                    </span>
+                </div>
+                <div class="dr-body" id="dr-body">
+                    <div class="dr-grid">
+                        <div class="dr-ringbox">
+                            <svg id="dr-ring" viewBox="0 0 360 360" role="img" aria-label="Devices per hour today"></svg>
+                            <div class="dr-center"><div><div class="dr-big" id="dr-big">--</div><div class="dr-lbl" id="dr-lbl"></div></div></div>
+                        </div>
+                        <div class="dr-side">
+                            <div class="stat-card stat-box stat-numbers">
                     <div class="stat-cell"><div class="stat-num" id="stat-active-now">--</div><div class="stat-cap">Active now</div></div>
-                    <div class="stat-cell"><div class="stat-num" id="stat-total-devices">--</div><div class="stat-cap">All known devices</div></div>
+                    <a class="stat-cell stat-link" href="/devices" title="Every device BlueWatch has heard, with search"><div class="stat-num" id="stat-total-devices">--</div><div class="stat-cap">All known devices &rarr;</div></a>
                     <div class="stat-cell"><div class="stat-num" id="stat-new-today">--</div><div class="stat-cap">New today (inc. MAC-change)</div></div>
                     <div class="stat-cell"><div class="stat-num" id="stat-new-today-fixed">--</div><div class="stat-cap">New today (fixed)</div></div>
                 </div>
-                <div class="stat-card stat-box stat-seen">
-                    <div class="stat-cap stat-seen-title">Most seen (active)</div>
-                    <div id="most-seen-list" class="most-seen-list">--</div>
+                            <div class="dr-time" id="dr-time"></div>
+                            <div class="dr-tiles">
+                                <div class="ui2-tile dr-tile" style="--kc: var(--ui-accent)"><span>Devices</span><b id="dr-dev">--</b><i id="dr-dev-d"></i></div>
+                                <div class="ui2-tile dr-tile" style="--kc: var(--k2)"><span>People</span><b id="dr-ppl">--</b><i>estimated from phones</i></div>
+                                <div class="ui2-tile dr-tile" style="--kc: var(--k3)"><span>New</span><b id="dr-new">--</b><i>never seen before</i></div>
+                                <div class="ui2-tile dr-tile" style="--kc: var(--k4)"><span>Alerts</span><b id="dr-al">--</b><i id="dr-al-d"></i></div>
+                            </div>
+                            <div class="dr-cols">
+                                <div><div class="stat-cap">Most seen &middot; this hour</div><div id="dr-most"></div></div>
+                                <div><div class="stat-cap" style="color: var(--k3)">&#9733; Priority &middot; this hour</div><div id="dr-pri"></div></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="dr-legend"><span><i style="background: var(--ui-accent)"></i>devices today</span><span><i class="dash"></i>usual</span><span><i style="background: var(--k3)"></i>new</span><span><i class="multi"></i>inner rings: most seen, one each</span><span><i style="background: var(--k4)"></i>alerts at their hour</span><span><i style="background: var(--k3); width: 3px"></i>now</span><span id="dr-pin" class="dr-pin">hover an hour &middot; click to lock</span></div>
                 </div>
-            </div>
+            </section>
+            <div hidden><div class="stat-card stat-box stat-seen"><div id="most-seen-list" class="most-seen-list"></div></div></div>
             <div class="stat-pair">
                 <div class="stat-card stat-box filters-box">
                     <div class="filters-head">
@@ -7272,7 +8043,7 @@ LIVE_TEMPLATE = """
                         <span id="rssi-threshold-value" class="slider-value">-100 dBm</span>
                     </div>
                 </div>
-                <div class="stat-card stat-box priority-card" id="priority-box">
+                <div class="stat-card stat-box priority-card" id="priority-box" hidden>
                     <div class="priority-head">
                         <span style="color: #f5c518; font-size: 0.9rem;">&#9733;</span>
                         <span class="stat-cap priority-title">Priority</span>
@@ -7288,13 +8059,13 @@ LIVE_TEMPLATE = """
                         <tr>
                             <th class="select-col"><input type="checkbox" id="select-all-checkbox" class="row-select-checkbox" aria-label="Select all rows"></th>
                             <th class="sortable" data-sort="class">Class<span class="sort-indicator"></span></th>
-                            <th class="sortable" data-sort="mac">Address<span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort="group">Group<span class="sort-indicator"></span></th>
                             <th class="sortable" data-sort="identifier">Identifier<span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort="mac">Address<span class="sort-indicator"></span></th>
                             <th class="sortable" data-sort="vendor">Vendor<span class="sort-indicator"></span></th>
                             <th class="sortable" data-sort="rssi">RSSI<span class="sort-indicator"></span></th>
                             <th class="sortable" data-sort="sightings">Sightings<span class="sort-indicator"></span></th>
                             <th class="sortable" data-sort="last_seen">Last seen<span class="sort-indicator"></span></th>
-                            <th class="sortable" data-sort="group">Group<span class="sort-indicator"></span></th>
                         </tr>
                     </thead>
                     <tbody id="device-list">
@@ -8332,6 +9103,16 @@ LIVE_TEMPLATE = """
         // Flock/Axon/Raven radio clues graded low/medium/high by how specific
         // and corroborated they are (classifier.surveillance_evidence). Not a
         // probability: names can be spoofed and an OUI only names the radio.
+        // Several fixed-address units from the same maker numbered in a row
+        // (db.get_address_run): likely one batch, e.g. one installer's cameras.
+        function addressRunHtml(d) {
+            const r = d.address_run;
+            if (!r || !r.units) return '';
+            return '<div class="detail-item full"><div class="detail-label">Rollout clue</div><div class="detail-value" style="font-size:0.8rem;">'
+                + r.units + ' units with near-consecutive addresses (' + escapeHtml(r.first) + ' \u2013 ' + escapeHtml(r.last)
+                + '), seen in the last ' + r.days + ' days. Usually one batch: one installer, fleet or building.</div></div>';
+        }
+
         function surveillanceHtml(d) {
             const s = d.surveillance;
             if (!s) return '';
@@ -8948,12 +9729,11 @@ LIVE_TEMPLATE = """
 
                 // Build group pill HTML -- clickable, jumps into that
                 // category's list view (same as clicking it in the sidebar).
-                let groupHtml = '—';
-                if (d.group_name && d.group_color) {
-                    const textColor = getContrastColor(d.group_color);
-                    groupHtml = '<span onclick="event.stopPropagation(); selectCategory(' + d.group_id + ');" style="cursor: pointer; background: ' + d.group_color + '; color: ' + textColor + '; padding: 0.15rem 0.5rem; border-radius: 3px; font-size: 0.7rem; font-weight: 500;" title="View this category">' + obfuscateName(d.group_name) + '</span>';
-                } else if (d.group_name) {
-                    groupHtml = '<span onclick="event.stopPropagation(); selectCategory(' + d.group_id + ');" style="cursor: pointer; background: var(--bg-tertiary); color: var(--text-secondary); padding: 0.15rem 0.5rem; border-radius: 3px; font-size: 0.7rem;" title="View this category">' + obfuscateName(d.group_name) + '</span>';
+                // Category as quiet text with its path ("Naboer › IoT"),
+                // clickable into that category's list.
+                let groupHtml = '';
+                if (d.group_name) {
+                    groupHtml = '<span class="grp" onclick="event.stopPropagation(); selectCategory(' + d.group_id + ');" title="View this category">' + obfuscateName(d.group_path || d.group_name) + '</span>';
                 }
 
                 if (compactView) {
@@ -8969,34 +9749,51 @@ LIVE_TEMPLATE = """
                     }
                     return '<tr class="' + rowClass + '" draggable="true" ondragstart="onDeviceDragStart(event, \\'' + d.mac + '\\')" onclick="handleRowClick(event, \\'' + d.mac + '\\', ' + index + ')" ondblclick="showDevice(\\'' + d.mac + '\\')" style="height: auto;">' +
                         '<td class="select-col"><input type="checkbox" class="row-select-checkbox" ' + checkedAttr + ' onclick="toggleRowCheckbox(event, \\'' + d.mac + '\\', ' + index + ')"></td>' +
-                        '<td style="padding: 0.4rem 0.5rem;"><span class="type-badge ' + typeClass + '" style="font-size: 0.65rem; padding: 0.15rem 0.4rem;">' + watchedStar + d.type_icon + '</span></td>' +
+                        '<td style="padding: 0.4rem 0.5rem;"><span class="cls" style="--cc:' + typeColor(d.device_type) + '">' + watchedStar + '<span class="cls-name">' + escapeHtml(d.type_label || '') + '</span>' + confidenceDot(d.confidence) + '</span></td>' +
+                        '<td style="padding: 0.4rem 0.5rem; font-size: 0.7rem;">' + groupHtml + '</td>' +
                         '<td colspan="3" style="padding: 0.4rem 0.5rem; font-size: 0.75rem;">' + displayName + '</td>' +
                         '<td style="padding: 0.4rem 0.5rem; font-size: 0.7rem;">' + (d.last_rssi != null ? d.last_rssi + ' dBm' : '—') + '</td>' +
                         '<td style="padding: 0.4rem 0.5rem; font-size: 0.7rem;">' + d.total_sightings + '</td>' +
                         '<td style="padding: 0.4rem 0.5rem; font-size: 0.7rem;" class="' + (isRecent ? 'recent' : '') + '" title="Last seen: ' + lastSeenTooltip + (d.first_seen ? ' \\u2022 First seen: ' + new Date(d.first_seen).toLocaleString() : '') + '">' + lastSeen + '</td>' +
-                        '<td style="padding: 0.4rem 0.5rem; font-size: 0.7rem;">' + groupHtml + '</td>' +
                         '</tr>';
                 }
 
                 return '<tr class="' + rowClass + '" draggable="true" ondragstart="onDeviceDragStart(event, \\'' + d.mac + '\\')" onclick="handleRowClick(event, \\'' + d.mac + '\\', ' + index + ')" ondblclick="showDevice(\\'' + d.mac + '\\')">' +
                     '<td class="select-col"><input type="checkbox" class="row-select-checkbox" ' + checkedAttr + ' onclick="toggleRowCheckbox(event, \\'' + d.mac + '\\', ' + index + ')"></td>' +
-                    '<td><span class="type-badge ' + typeClass + '">' + watchedStar + d.type_icon + ' ' + d.type_label + '</span></td>' +
-                    '<td class="mac-addr" title="' + d.mac + '">' + (isMacOSUUID(d.mac) ? obfuscateMAC(d.mac).substring(0, 13) + '...' : obfuscateMAC(d.mac)) +
-                    (d.name_conflict_at ? ' <span class="name-conflict-badge" style="color: var(--accent-red, #dc2626);" title="Possible spoofing: this MAC previously advertised a different name (now: ' + escapeHtml(d.name_conflict_name || '') + ')">⚠</span>' : '') +
-                    '</td>' +
-                    '<td class="device-name">' + (d.friendly_name ? obfuscateName(d.friendly_name) : '—') +
+                    '<td><span class="cls" style="--cc:' + typeColor(d.device_type) + '">' + watchedStar + '<span class="cls-name">' + escapeHtml(d.type_label || '') + '</span>' + confidenceDot(d.confidence) + '</span></td>' +
+                    '<td class="group-name">' + groupHtml + '</td>' +
+                    '<td class="device-name">' + (d.friendly_name ? obfuscateName(d.friendly_name) : '') +
                     (d.live_chip ? ' <span class="live-chip" style="font-size:0.7rem; padding:0 0.35rem; border-radius:4px; border:1px solid ' + (d.live_chip.alert ? 'var(--accent-red, #f85149)' : 'var(--border-color, #30363d)') + '; color: ' + (d.live_chip.alert ? 'var(--accent-red, #f85149)' : 'var(--text-secondary, #8b949e)') + ';">' + escapeHtml(d.live_chip.text) + '</span>' : '') +
                     (d.identity_mac_count > 1 ? ' <span class="identity-badge" title="' + d.identity_mac_count + ' MAC addresses clustered as one device (rotation)' + (d.identity_link_method ? ' · linked by ' + d.identity_link_method : '') + '">×' + d.identity_mac_count + '</span>' : '') +
                     '</td>' +
-                    '<td class="vendor-name">' + (d.vendor ? obfuscateName(d.vendor) : '—') + '</td>' +
+                    '<td class="mac-addr" title="' + d.mac + '">' + (isMacOSUUID(d.mac) ? obfuscateMAC(d.mac).substring(0, 13) + '...' : obfuscateMAC(d.mac)) +
+                    (d.name_conflict_at ? ' <span class="name-conflict-badge" style="color: var(--accent-red, #dc2626);" title="Possible spoofing: this MAC previously advertised a different name (now: ' + escapeHtml(d.name_conflict_name || '') + ')">⚠</span>' : '') +
+                    '</td>' +
+                    '<td class="vendor-name">' + (d.vendor ? obfuscateName(d.vendor) : '') + '</td>' +
                     '<td class="rssi-value">' + (d.last_rssi != null ? d.last_rssi + ' dBm' : '—') + '</td>' +
                     '<td class="sighting-count">' + d.total_sightings + '</td>' +
                     '<td class="last-seen ' + (isRecent ? 'recent' : '') + '" title="Last seen: ' + lastSeenTooltip + (d.first_seen ? ' \\u2022 First seen: ' + new Date(d.first_seen).toLocaleString() : '') + '">' + lastSeen + '</td>' +
-                    '<td class="group-name">' + groupHtml + '</td>' +
                     '</tr>';
             }).join('');
             updateSelectionUI();
         }
+
+        // Confidence as a small square next to the class: green high, amber
+        // medium, red low. Nothing for a class set by hand or not graded.
+        // Fixed colours: the themes repaint their accents (B/W, pink "green").
+        const CONF_COLORS = { high: '#3fb950', medium: '#e3b341', low: '#f85149' };
+        function confidenceDot(c) {
+            if (!CONF_COLORS[c]) return '';
+            const label = { high: 'High', medium: 'Medium', low: 'Low' }[c];
+            return '<span class="conf-dot" title="Confidence: ' + label + ' (details on the device)" style="display:inline-block; width:6px; height:6px; margin-left:7px; vertical-align:middle; background:' + CONF_COLORS[c] + ';"></span>';
+        }
+
+        // One colour per class, for the thin line before the class name.
+        const TYPE_COLORS = { phone: '#60a5fa', tablet: '#60a5fa', laptop: '#2dd4bf', computer: '#2dd4bf', audio: '#c084fc', speaker: '#c084fc',
+            watch: '#4ade80', wearable: '#4ade80', health: '#fb7185', smart: '#fbbf24', tv: '#f472b6', vehicle: '#facc15', tracker: '#22d3ee',
+            flipper: '#ff7a45', drone: '#ef4444', camera: '#f87171', attack: '#ef4444', skimmer: '#f97316', glasses: '#a78bfa', mesh: '#34d399',
+            radio: '#fb923c', network: '#94a3b8', printer: '#a3a3a3', beacon: '#38bdf8', lock: '#eab308', meter: '#84cc16', gaming: '#818cf8' };
+        function typeColor(type) { return TYPE_COLORS[type] || '#6b7280'; }
 
         function getTypeClass(type) {
             const classes = { phone: 'type-phone', laptop: 'type-laptop', computer: 'type-laptop', tablet: 'type-phone', smart: 'type-smart', audio: 'type-audio', speaker: 'type-audio', watch: 'type-watch', wearable: 'type-watch', tv: 'type-tv', vehicle: 'type-vehicle' };
@@ -9062,11 +9859,49 @@ LIVE_TEMPLATE = """
             const scanBtn = document.getElementById('scan-unit-btn');
             if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = 'Scan Unit'; }
 
-            content.innerHTML = '<div class="detail-grid">' +
+            content.innerHTML = '<div class="live-panel" id="live-panel">' +
+                '<div class="live-head"><span class="live-off" id="live-state">Live</span><span id="live-radio">listening</span><span id="live-rate">0/s</span><span id="live-npaths"></span><span class="live-word" id="live-word"></span><span class="live-dbm" id="live-dbm">— dBm</span></div>' +
+                '<div class="live-top">' +
+                '<div class="live-tile"><div class="k">NOW</div><div class="v" id="live-now">—</div></div>' +
+                '<div class="live-tile floor"><div class="k">FLOOR</div><div class="v" id="live-floor">—</div></div>' +
+                '<div class="live-tile peak"><div class="k">PEAK</div><div class="v" id="live-peak">—</div></div>' +
+                '<div class="live-tile spread"><div class="k">SPREAD</div><div class="v" id="live-spread">—</div></div>' +
+                '</div>' +
+                '<div class="live-win"><div class="live-win-title" id="live-win-title">SIGNAL  60 s</div><div class="live-trace" id="live-trace"></div></div>' +
+                '<div class="live-paths" id="live-paths" style="margin-top: 0.55rem;"></div>' +
+                '</div>' +
+                // 2.0: the two signal charts sit right under the Live panel.
+                '<div class="heatmap-cols signal-cols">' +
+                '<div class="heatmap-col">' +
+                '<div class="heatmap-section" id="live-signal-section">' +
+                '<div class="heatmap-title">Live Signal</div>' +
+                '<div class="rssi-chart" id="live-signal-chart" style="height: 120px;"></div>' +
+                '<div style="display: flex; justify-content: space-between; align-items: baseline; font-size: 0.8rem; color: var(--text-muted); margin-top: 0.25rem;">' +
+                '<span style="display: flex; align-items: baseline; gap: 0.3rem;"><span id="live-signal-rssi" style="font-weight: 400; color: var(--text-primary);">—</span><span id="live-signal-trend" style="font-family: monospace; font-weight: 700;"></span><span id="live-signal-avg">avg —</span></span>' +
+                '<span id="live-signal-footer">first — · last —</span>' +
+                '</div>' +
+                '<div style="margin-top: 0.35rem;">' +
+                '<div style="display: flex; justify-content: space-between; font-size: 0.65rem; color: var(--text-muted); margin-bottom: 0.15rem;">' +
+                '<span>Presence (last 15 min)</span><span id="live-signal-presence-pct">0%</span>' +
+                '</div>' +
+                '<div id="live-signal-presence-track" style="height: 10px;"></div>' +
+                '</div></div>' +
+                '</div>' +
+                '<div class="heatmap-col">' +
+                '<div class="heatmap-section" id="rssi-section">' +
+                '<div class="heatmap-title">Signal History (7d)</div>' +
+                '<div class="rssi-chart" id="rssi-chart" style="height: 120px;"><div style="color: var(--text-muted); font-size: 0.75rem; text-align: center; padding-top: 1.5rem;">Loading...</div></div>' +
+                '</div>' +
+                '</div>' +
+                '</div>' +
+                // 2.0: this device's day, last 30 days (ring drawn by /ui2.js).
+                '<div class="dd-day ui2-big" data-mac="' + escapeHtml(d.mac) + '"></div>' +
+                '<div class="detail-grid">' +
                 '<div class="detail-item"><div class="detail-label">Address</div><div class="detail-value mono" style="font-size:' + (isMacOSUUID(d.mac) ? '0.65rem' : '0.85rem') + '; word-break: break-all;">' + obfuscateMAC(d.mac) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Identifier' + (d.identity_mac_count > 1 ? ' <span class="identity-badge" title="' + d.identity_mac_count + ' MAC addresses clustered as one device (rotation)' + (d.identity_link_method ? ' · linked by ' + d.identity_link_method : '') + '">×' + d.identity_mac_count + '</span>' : '') + '</div><input class="form-input" id="device-identifier" value="' + escapeHtml(d.friendly_name || '') + '" placeholder="No identifier -- set manually" style="font-size: 0.85rem;" onchange="setDeviceName(\\'' + d.mac + '\\', this.value)"></div>' +
                 (d.name_conflict_at ? '<div class="detail-item full" style="border-color: var(--accent-red, #dc2626);"><div class="detail-label" style="color: var(--accent-red, #dc2626);">⚠ Possible Spoofing</div><div class="detail-value">This MAC previously advertised a different name. Now seen as: "' + escapeHtml(d.name_conflict_name || '') + '" (at ' + new Date(d.name_conflict_at).toLocaleString() + ')</div></div>' : '') +
                 '<div class="detail-item"><div class="detail-label">Type</div><select class="form-input" id="device-type" onchange="setDeviceType(\\'' + d.mac + '\\', this.value)" style="font-size: 0.8rem;"></select></div>' +
+                '<div class="detail-item"><div class="detail-label">Confidence</div><div class="detail-value">' + confidenceSelect(d) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Vendor OUI</div><input class="form-input" id="device-vendor" value="' + escapeHtml(d.vendor || '') + '" placeholder="Unknown -- set manually" style="font-size: 0.85rem;" onchange="setDeviceVendor(\\'' + d.mac + '\\', this.value)"></div>' +
                 '<div class="detail-item"><div class="detail-label">Proximity</div><div class="detail-value" style="color: ' + proximityColor + '; ">' + proximityZone + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Sightings</div><div class="detail-value highlight">' + d.total_sightings + '</div></div>' +
@@ -9078,6 +9913,7 @@ LIVE_TEMPLATE = """
                 dultStateHtml(d) +
                 advStateHtml(d) +
                 surveillanceHtml(d) +
+                addressRunHtml(d) +
                 '<div class="detail-item full" id="ears-heard-item" hidden><div class="detail-label">Heard by</div><div class="detail-value" id="ears-heard" style="font-size:0.8rem;"></div></div>' +
                 '<div class="detail-item"' + (d.identity_mac_count > 1 && d.identity_first_seen ? ' title="Earliest sighting across all ' + d.identity_mac_count + ' rotated addresses clustered under this identity"' : '') + '><div class="detail-label">First seen</div><div class="detail-value mono">' + (d.identity_mac_count > 1 && d.identity_first_seen ? new Date(d.identity_first_seen).toLocaleString() : (d.first_seen ? new Date(d.first_seen).toLocaleString() : '—')) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">Last seen</div><div class="detail-value mono">' + (d.last_seen ? new Date(d.last_seen).toLocaleString() : '—') + '</div></div>' +
@@ -9092,19 +9928,6 @@ LIVE_TEMPLATE = """
                 '</div>' +
                 '<div class="heatmap-cols">' +
                 '<div class="heatmap-col">' +
-                '<div class="heatmap-section" style="order:1;" id="live-signal-section">' +
-                '<div class="heatmap-title">Live Signal</div>' +
-                '<div class="rssi-chart" id="live-signal-chart" style="height: 120px;"></div>' +
-                '<div style="display: flex; justify-content: space-between; align-items: baseline; font-size: 0.8rem; color: var(--text-muted); margin-top: 0.25rem;">' +
-                '<span style="display: flex; align-items: baseline; gap: 0.3rem;"><span id="live-signal-rssi" style="font-weight: 400; color: var(--text-primary);">—</span><span id="live-signal-trend" style="font-family: monospace; font-weight: 700;"></span><span id="live-signal-avg">avg —</span></span>' +
-                '<span id="live-signal-footer">first — · last —</span>' +
-                '</div>' +
-                '<div style="margin-top: 0.35rem;">' +
-                '<div style="display: flex; justify-content: space-between; font-size: 0.65rem; color: var(--text-muted); margin-bottom: 0.15rem;">' +
-                '<span>Presence (last 15 min)</span><span id="live-signal-presence-pct">0%</span>' +
-                '</div>' +
-                '<div id="live-signal-presence-track" style="height: 10px;"></div>' +
-                '</div></div>' +
                 '<div class="heatmap-section" style="order:3;">' +
                 '<div class="heatmap-title">Time Nearby (30d)</div>' +
                 '<div id="dwell-stats" class="heatmap" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem;"><div style="color: var(--text-muted);">Loading...</div></div>' +
@@ -9115,10 +9938,6 @@ LIVE_TEMPLATE = """
                 '</div>' +
                 '</div>' +
                 '<div class="heatmap-col">' +
-                '<div class="heatmap-section" style="order:2;" id="rssi-section">' +
-                '<div class="heatmap-title">Signal History (7d)</div>' +
-                '<div class="rssi-chart" id="rssi-chart" style="height: 120px;"><div style="color: var(--text-muted); font-size: 0.75rem; text-align: center; padding-top: 1.5rem;">Loading...</div></div>' +
-                '</div>' +
                 '<div class="heatmap-section" style="order:4;">' +
                 '<div class="heatmap-title">Daily Activity</div>' +
                 '<div class="heatmap">' + renderDailyHeatmap(data.daily_data) + '</div>' +
@@ -9266,7 +10085,7 @@ LIVE_TEMPLATE = """
                     for (const svc of data.services) {
                         lines.push('  ' + svc.uuid + (svc.description ? ' (' + svc.description + ')' : ''));
                         for (const c of svc.characteristics) {
-                            lines.push('    ' + c.uuid + ' [' + c.properties.join(', ') + ']' + (c.value ? ' = ' + c.value : ''));
+                            lines.push('    ' + c.uuid + (c.name ? ' (' + c.name + ')' : '') + ' [' + c.properties.join(', ') + ']' + (c.value ? ' = ' + c.value : ''));
                         }
                     }
                     result.textContent = lines.join('\\n');
@@ -9323,6 +10142,39 @@ LIVE_TEMPLATE = """
             select.innerHTML = cachedDeviceTypes.map(t =>
                 '<option value="' + t.value + '"' + (t.value === currentType ? ' selected' : '') + '>' + t.icon + ' ' + t.label + '</option>'
             ).join('');
+        }
+
+        // Confidence in Device details: a dropdown like Type. "Auto" keeps
+        // the classifier's grade; High/Medium/Low set it by hand.
+        const CONF_SQ = { high: '#3fb950', medium: '#e3b341', low: '#f85149' };
+        const CONF_NAMES = { high: 'High', medium: 'Medium', low: 'Low', manual: 'Set by hand' };
+        function confidenceSelect(d) {
+            const cur = d.confidence_manual ? d.confidence : '';
+            const autoName = CONF_NAMES[d.auto_confidence] || 'not graded';
+            const opt = (v, label) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + label + '</option>';
+            return '<div style="display:flex; align-items:center; gap:8px;">' +
+                '<span id="conf-square" style="flex:none; display:inline-block; width:8px; height:8px; background:' + (CONF_SQ[d.confidence] || 'transparent') + '; outline:' + (CONF_SQ[d.confidence] ? 'none' : '1px solid var(--text-muted)') + ';"></span>' +
+                '<select class="form-input" data-mac="' + escapeHtml(d.mac) + '" data-auto="' + escapeHtml(d.auto_confidence || '') + '" onchange="setDeviceConfidence(this)" style="font-size: 0.8rem;">' +
+                opt('', 'Auto (' + escapeHtml(autoName) + ')') + opt('high', 'High') + opt('medium', 'Medium') + opt('low', 'Low') +
+                '</select></div>' +
+                '<div id="conf-reason" style="font-size: 0.7rem; color: var(--text-muted); margin-top: 3px;">' + escapeHtml(d.confidence_reason || '') + '</div>';
+        }
+
+        async function setDeviceConfidence(sel) {
+            const value = sel.value || null;
+            const shown = value || sel.dataset.auto;
+            const sq = document.getElementById('conf-square');
+            if (sq) { sq.style.background = CONF_SQ[shown] || 'transparent'; sq.style.outline = CONF_SQ[shown] ? 'none' : '1px solid var(--text-muted)'; }
+            const reason = document.getElementById('conf-reason');
+            if (reason) reason.textContent = value ? 'set by hand' : 'automatic, updates on the next refresh';
+            try {
+                await fetch('/api/device/' + encodeURIComponent(sel.dataset.mac) + '/confidence', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ confidence: value })
+                });
+                refreshDevices();
+            } catch (error) { console.error('Error setting confidence:', error); }
         }
 
         async function setDeviceType(mac, deviceType) {
@@ -9716,11 +10568,13 @@ LIVE_TEMPLATE = """
         function startLiveSignalPolling(mac) {
             stopLiveSignalPolling();
             fetchAndRenderLiveSignal(mac);
+            fetchAndRenderLive(mac);
             fetchAndRenderEars(mac);
             let ticks = 0;
             liveSignalPollTimer = setInterval(function() {
                 if (mac !== currentDeviceMac) { stopLiveSignalPolling(); return; }
                 fetchAndRenderLiveSignal(mac);
+                fetchAndRenderLive(mac);
                 if (++ticks % 3 === 0) fetchAndRenderEars(mac);
             }, LIVE_SIGNAL_POLL_MS);
         }
@@ -9744,7 +10598,7 @@ LIVE_TEMPLATE = """
             } catch (error) { return; }
             if (mac !== currentDeviceMac || !data.has_ears) return;
             const live = (data.live || []).slice().sort(function(a, b) {
-                return (a.seconds_ago > 60) - (b.seconds_ago > 60) || b.rssi - a.rssi;
+                return (a.seconds_ago > 60) - (b.seconds_ago > 60) || (b.rssi_cal != null ? b.rssi_cal : b.rssi) - (a.rssi_cal != null ? a.rssi_cal : a.rssi);
             });
             const nearest = data.nearest;
             // One ear (e.g. a single Home Assistant) -> the room name says it
@@ -9756,13 +10610,14 @@ LIVE_TEMPLATE = """
                 html += '<div style="margin-bottom: 0.35rem;">Nearest: <strong style="color: var(--accent-blue, #58a6ff);">' + escapeHtml(earLabel(nearest)) + '</strong></div>';
             }
             html += live.map(function(r) {
-                const pct = Math.max(4, Math.min(100, Math.round((r.rssi + 100) / 70 * 100)));
+                const lvl = r.rssi_cal != null ? r.rssi_cal : r.rssi;
+                const pct = Math.max(4, Math.min(100, Math.round((lvl + 100) / 70 * 100)));
                 const stale = r.seconds_ago > 60;
                 const isNearest = nearest && earLabel(r) === earLabel(nearest);
                 return '<div style="display: grid; grid-template-columns: minmax(7rem, 12rem) 1fr 4.2rem 3.2rem; gap: 0.5rem; align-items: center; opacity: ' + (stale ? '0.5' : '1') + ';">' +
                     '<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' + (isNearest ? ' font-weight: 600;' : '') + '" title="' + escapeHtml(earLabel(r)) + '">' + escapeHtml(rowLabel(r)) + '</span>' +
                     '<span style="height: 6px; border-radius: 3px; background: var(--bg-tertiary);"><span style="display: block; height: 100%; width: ' + pct + '%; border-radius: 3px; background: ' + (isNearest ? 'var(--accent-blue, #58a6ff)' : 'var(--text-muted)') + ';"></span></span>' +
-                    '<span class="mono" style="text-align: right;">' + r.rssi + ' dBm</span>' +
+                    '<span class="mono" style="text-align: right;"' + (r.offset ? ' title="' + r.rssi + ' dBm heard, ' + (r.offset > 0 ? '+' : '') + r.offset + ' dB calibration"' : '') + '>' + Math.round(lvl) + ' dBm' + (r.offset ? '*' : '') + '</span>' +
                     '<span class="mono" style="text-align: right; color: var(--text-muted);">' + formatDurationCompact(r.seconds_ago) + '</span>' +
                     '</div>';
             }).join('');
@@ -9774,6 +10629,141 @@ LIVE_TEMPLATE = """
             }
             el.innerHTML = html;
             item.hidden = false;
+        }
+
+        // Device Details > Live (see /api/device/{mac}/live, livesignal.py):
+        // every advertisement/frame of the last 60 s, per radio path.
+        const LIVE_WORDS = {
+            steady: ['Steady', 'holding still'], closer: ['Closer', 'signal is rising'],
+            further: ['Further', 'signal is falling'], moving: ['Moving', 'signal is jumping around'],
+            quiet: ['Quiet', 'nothing heard'], waiting: ['Listening', 'waiting for the first advert']
+        };
+        function liveSet(id, text) { const el = document.getElementById(id); if (el) el.textContent = text; }
+        function liveQuality(rssi) { return Math.max(0, Math.min(99, Math.round((rssi + 100) / 70 * 100))); }
+        function liveBar(rssi, median) {
+            const lo = -100, hi = -30, n = 24;
+            const frac = v => Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+            const on = Math.round(frac(rssi) * n);
+            const mid = median != null ? Math.round(frac(median) * n) : n;
+            let html = '<span class="live-bar">';
+            for (let i = 0; i < n; i++) html += '<i class="' + (i < on ? (i >= mid ? 'hi' : 'lo') : '') + '"></i>';
+            if (median != null) html += '<b style="left: calc(' + (frac(median) * 100).toFixed(1) + '% - 1px);" title="median"></b>';
+            return html + '</span>';
+        }
+        function liveTrace(samples, st, smooth) {
+            const W = 640, H = 150, win = 60, padR = 46;
+            if (!samples.length) return '';
+            const vals = samples.map(s => s[1]);
+            let lo = Math.min.apply(null, vals) - 4, hi = Math.max.apply(null, vals) + 6;
+            if (hi - lo < 18) { const mid = (hi + lo) / 2; lo = mid - 9; hi = mid + 9; }
+            const x = t => ((t + win) / win * (W - padR)).toFixed(1);
+            const y = v => (H - 6 - (v - lo) / (hi - lo) * (H - 16)).toFixed(1);
+            let d = '';
+            samples.forEach((s, i) => { d += (i ? ' H' + x(s[0]) + ' V' + y(s[1]) : 'M' + x(s[0]) + ' ' + y(s[1])); });
+            const last = samples[samples.length - 1];
+            d += ' H' + x(0);
+            const area = d + ' V' + H + ' H' + x(samples[0][0]) + ' Z';
+            let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+                '<defs><pattern id="liveHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="hatch" x1="0" y1="0" x2="0" y2="7"/></pattern></defs>';
+            [-45, -30, -15].forEach(t => {
+                svg += '<line class="grid" x1="' + x(t) + '" x2="' + x(t) + '" y1="0" y2="' + H + '"/><text class="lbl" x="' + (Number(x(t)) + 3) + '" y="' + (H - 5) + '">' + t + 's</text>';
+            });
+            svg += '<path class="fill" d="' + area + '"/>';
+            if (st.median != null) {
+                const my = y(st.median);
+                svg += '<line class="med" x1="0" x2="' + (W - padR) + '" y1="' + my + '" y2="' + my + '"/>' +
+                    '<text class="medlbl" x="5" y="' + (Number(my) - 4) + '">MEDIAN ' + Math.round(st.median) + '</text>';
+            }
+            // Raw adverts as a faint step line, the smoothed signal on top.
+            let sm = '';
+            (smooth || []).forEach((p, i) => { sm += (i ? ' L' : 'M') + x(p[0]) + ' ' + y(Math.max(lo, Math.min(hi, p[1]))); });
+            svg += '<path class="ln' + (sm ? ' raw' : '') + '" d="' + d + '"/>';
+            if (sm) svg += '<path class="ln sm" d="' + sm + '"/>';
+            const shown = st.now != null ? st.now : last[1];
+            const vy = Math.max(12, Math.min(H - 12, Number(y(shown))));
+            svg += '<rect class="valbox" x="' + (W - padR + 4) + '" y="' + (vy - 11) + '" width="' + (padR - 8) + '" height="22" rx="2"/>' +
+                '<text class="valtxt" x="' + (W - padR / 2) + '" y="' + (vy + 5) + '" text-anchor="middle">' + Math.round(shown) + '</text>';
+            return svg + '</svg>';
+        }
+        // Demo mode (?demo=1): a made-up device walking past four listeners,
+        // so the panel can be seen and screenshotted without a real signal.
+        function liveDemoData() {
+            const now = Date.now() / 1000;
+            const paths = [
+                {path: 'ble', label: 'This unit (Bluetooth)', base: -64, rate: 9},
+                {path: 'ear:1:Garage', label: 'Garage', base: -71, rate: 6},
+                {path: 'ear:2:Barn', label: 'Barn', base: -82, rate: 4},
+                {path: 'ear:3:Workshop', label: 'Workshop', base: -77, rate: 5}
+            ];
+            const wave = t => 9 * Math.sin(t / 7) + 6 * Math.sin(t / 2.3) + (Math.sin(t * 3.7) > 0.93 ? 12 : 0);
+            const samples = [];
+            for (let i = 0; i < 60 * 8; i++) {
+                const ago = -60 + i / 8;
+                const t = now + ago;
+                samples.push([ago, Math.round(-64 + wave(t) + 2 * Math.sin(t * 11.3))]);
+            }
+            const vals = samples.map(x => x[1]).slice().sort((a, b) => a - b);
+            const median = vals[Math.floor(vals.length / 2)];
+            const recent = samples.slice(-80).map(x => x[1]), before = samples.slice(-240, -80).map(x => x[1]);
+            const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+            const trend = avg(recent) - avg(before);
+            const state = trend >= 4 ? 'closer' : trend <= -4 ? 'further' : (Math.max.apply(null, recent) - Math.min.apply(null, recent) > 14 ? 'moving' : 'steady');
+            const out = paths.map((p, k) => {
+                const r = Math.round(p.base + wave(now + k * 9));
+                return {path: p.path, label: p.label, ear: p.label, rssi: r, rate: p.rate + Math.round(Math.sin(now / 3 + k) * 2), seconds_ago: k === 3 && Math.sin(now / 20) > 0.6 ? 22 : 0.3, low: r - 8, high: r + 8};
+            }).sort((a, b) => b.rssi - a.rssi);
+            const smooth = samples.map((p, i) => { const w = samples.slice(Math.max(0, i - 4), i + 1).map(q => q[1]).sort((a, b) => a - b); return [p[0], w[w.length >> 1]]; });
+            return {smooth: smooth, stats: {now: samples[samples.length - 1][1], floor: vals[0], peak: vals[vals.length - 1], spread: vals[vals.length - 1] - vals[0], median: median, rate: 8, state: state}, samples: samples, paths: out};
+        }
+
+        async function fetchAndRenderLive(mac) {
+            if (!document.getElementById('live-panel')) return;
+            let data;
+            if (demoMode) {
+                data = liveDemoData();
+            } else try {
+                const r = await fetch('/api/device/' + encodeURIComponent(mac) + '/live');
+                if (!r.ok) return;
+                data = await r.json();
+            } catch (e) { return; }
+            if (mac !== currentDeviceMac) return;
+            const st = data.stats || {};
+            const paths = data.paths || [];
+            const word = LIVE_WORDS[st.state] || LIVE_WORDS.waiting;
+            const live = st.state && st.state !== 'quiet' && st.state !== 'waiting';
+            const stateEl = document.getElementById('live-state');
+            if (stateEl) stateEl.className = live ? 'live-on' : 'live-off';
+            const radios = Array.from(new Set(paths.map(p => p.path.startsWith('ear:') ? 'ears' : p.path)));
+            liveSet('live-radio', radios.length ? radios.map(r => ({ble: 'Bluetooth', wifi: 'Wi-Fi', rf: 'RTL-SDR', ears: 'Remote ears'})[r] || r).join(' + ') : 'listening');
+            liveSet('live-rate', (st.rate || 0) + '/s');
+            liveSet('live-npaths', paths.length ? (paths.length + (paths.length === 1 ? ' path' : ' paths')) : '');
+            liveSet('live-dbm', st.now != null ? st.now + ' dBm' : '— dBm');
+            liveSet('live-now', st.now != null ? st.now : '—');
+            liveSet('live-floor', st.floor != null ? st.floor : '—');
+            liveSet('live-peak', st.peak != null ? st.peak : '—');
+            liveSet('live-spread', st.spread != null ? '+' + st.spread : '—');
+            liveSet('live-win-title', 'SIGNAL   60 s   ADVERTS ' + (st.rate || 0) + '/s');
+            const wordEl = document.getElementById('live-word');
+            if (wordEl) {
+                wordEl.textContent = live || st.state === 'quiet' ? word[0] : '';
+                wordEl.className = 'live-word ' + (st.state || 'waiting');
+                wordEl.title = word[1];
+            }
+            const trace = document.getElementById('live-trace');
+            if (trace) trace.innerHTML = liveTrace(data.samples || [], st, data.smooth || []);
+            const list = document.getElementById('live-paths');
+            if (list) {
+                let html = paths.length ? '<span class="h first">Paths ' + paths.length + '</span><span class="h num">dBm</span><span class="h num wide">Rate</span><span class="h">Signal</span><span class="h num wide">Q</span>' : '';
+                paths.forEach(p => {
+                    const stale = p.seconds_ago > 15 ? ' stale' : '';
+                    html += '<span class="nm' + stale + '" title="' + escapeHtml((p.ear || p.label) + (stale ? ' (last heard ' + Math.round(p.seconds_ago) + ' s ago)' : '')) + '">' + escapeHtml(p.label) + '</span>' +
+                        '<span class="num' + stale + '">' + p.rssi + '</span>' +
+                        '<span class="num wide' + stale + '">' + p.rate + '/s</span>' +
+                        liveBar(p.rssi, st.median) +
+                        '<span class="num wide' + stale + '" title="signal quality 0-99">' + liveQuality(p.rssi) + '</span>';
+                });
+                list.innerHTML = html;
+            }
         }
 
         function stopLiveSignalPolling() {

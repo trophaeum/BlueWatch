@@ -15,7 +15,7 @@ from typing import Optional
 
 import aiohttp
 
-from . import active_scan, crowd, db, ears, rfband, timefmt, wifi, wifi_sniffer, wigle, __version__
+from . import active_scan, crowd, db, ears, livesignal, meshlog, meshnodes, rfactivity, rfband, rfstations, timefmt, wifi, wifi_sniffer, wigle, __version__
 from .classifier import CLASSIFIER_VERSION, is_randomized_mac
 from .config import DATA_DIR, SCAN_INTERVAL, SOCKET_PATH, METRICS_PORT, WEB_PORT, WIFI_IFACE, WIFI_PCAP
 from .scanner import BluetoothScanner, ScannedDevice, list_adapters
@@ -158,7 +158,9 @@ class BlueWatchDaemon:
         asyncio.create_task(self._ears_ingest_loop())
         asyncio.create_task(self._mdns_ingest_loop())
         asyncio.create_task(self._rtl433_ingest_loop())
+        asyncio.create_task(self._sites_loop())
         asyncio.create_task(self._crowd_loop())
+        asyncio.create_task(self._mesh_log_loop())
         if self._wifi_iface or self._wifi_pcap:
             asyncio.create_task(self._wifi_loop())
         asyncio.create_task(self._stats_overview_loop())
@@ -250,11 +252,13 @@ class BlueWatchDaemon:
                 logger.error(f"ESP32 ingest error: {e}")
             await asyncio.sleep(SCAN_INTERVAL)
 
-    async def _ingest_scanned(self, devices) -> None:
+    async def _ingest_scanned(self, devices) -> dict:
         """Upsert devices heard by a second radio (ESP32 node, remote ears)
         through the same path as the built-in scanner: database, live SSE
-        push, notifications and the WiGLE vendor fallback."""
+        push, notifications and the WiGLE vendor fallback. Returns
+        {mac: (device, is_new)}."""
         wigle_candidates = []
+        stored: dict = {}
         for device in devices:
             vendor = device.vendor
             if vendor is None:
@@ -280,11 +284,106 @@ class BlueWatchDaemon:
                 except Exception as e:
                     logger.debug(f"Live-event broadcast failed: {e}")
             await self._notifications.on_device_seen(db_device, is_new)
+            stored[db_device.mac] = (db_device, is_new)
             if not db_device.vendor and not is_randomized_mac(db_device.mac):
                 wigle_candidates.append(db_device.mac)
         await self._try_wigle_lookups(wigle_candidates)
         if devices:
             await self._notify_clients({"event": "scan_complete", "count": len(devices)})
+        return stored
+
+    async def _sites_loop(self) -> None:
+        """Sites (sites.py): poll the other BlueWatch sites listed in Config."""
+        from . import sites
+
+        async def get_sites():
+            return sites.load_sites(await db.get_raw_setting("sites"))
+
+        await sites.poll_loop(get_sites, lambda: self.running)
+
+    async def _perimeter(self, device, ear_id: int, is_new: bool) -> None:
+        """Perimeter watch (perimeter.py): which zone heard the device, and
+        an alert when something comes in from the edge."""
+        from . import perimeter
+        if not perimeter.WATCH.active or device is None or device.ignored:
+            return
+        events = perimeter.WATCH.heard(device.mac, ear_id, is_new=is_new,
+                                       known=bool(device.group_id is not None or device.watched),
+                                       label=device.friendly_name or device.vendor or "")
+        for ev in events:
+            await self._notifications.on_perimeter(ev)
+
+    async def _mesh_log_loop(self) -> None:
+        """Mesh log (meshlog.py): reads public-channel messages from the
+        operator's own Meshtastic/MeshCore node when one is set on the Mesh
+        page, and prunes old ones once an hour. Set BLUEWATCH_MESHLOG=0 to
+        turn it off completely."""
+        if os.environ.get("BLUEWATCH_MESHLOG", "1") == "0":
+            logger.info("Mesh log disabled by BLUEWATCH_MESHLOG=0")
+            return
+
+        async def targets():
+            t = await db.get_mesh_settings()
+            t["radio_commands"] = await db._mesh_radio_commands()
+            return t
+
+        async def prune():
+            while self.running:
+                try:
+                    keep = (await db.get_mesh_settings())["keep_days"]
+                    removed = await db.prune_mesh_messages(keep)
+                    if removed:
+                        logger.info(f"Mesh log: removed {removed} old messages")
+                    if await db.prune_mesh_nodes(keep):
+                        meshnodes.BOOK.nodes.clear()
+                        meshnodes.BOOK.load(await db.get_mesh_nodes())
+                except Exception as e:
+                    logger.debug(f"Mesh log prune: {e}")
+                await asyncio.sleep(3600)
+
+        async def save_nodes():
+            # Node list (meshnodes.py): changed rows to the database every 30 s.
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await db.save_mesh_nodes(meshnodes.BOOK.take_dirty())
+                    await db.save_mesh_activity(*meshnodes.BOOK.take_activity())
+                    await db.save_mesh_links(meshnodes.BOOK.take_links())
+                    await db.save_mesh_telemetry(meshnodes.BOOK.take_telemetry())
+                    await db.save_mesh_positions(meshnodes.BOOK.take_positions())
+                except Exception as e:
+                    logger.debug(f"Mesh nodes save: {e}")
+                try:
+                    events = meshnodes.BOOK.take_events()
+                    if events:
+                        wanted = {k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back")}
+                        for kind_, row in events:
+                            if wanted.get(kind_):
+                                await self._notifications.on_mesh_node(kind_, row)
+                except Exception as e:
+                    logger.debug(f"Mesh node alerts: {e}")
+
+        try:
+            meshnodes.BOOK.load(await db.get_mesh_nodes())
+            meshnodes.BOOK.load_links(await db.get_mesh_links())
+        except Exception as e:
+            logger.debug(f"Mesh nodes load: {e}")
+        pruner = asyncio.create_task(prune())
+        saver = asyncio.create_task(save_nodes())
+        try:
+            await meshlog.MeshLogManager(targets, db.add_mesh_message, self._store_lorawan_hit,
+                                         on_repeat=db.count_mesh_repeat).run(lambda: self.running)
+        finally:
+            pruner.cancel()
+            saver.cancel()
+            try:
+                await db.save_mesh_nodes(meshnodes.BOOK.take_dirty())
+                await db.save_mesh_activity(*meshnodes.BOOK.take_activity())
+                await db.save_mesh_links(meshnodes.BOOK.take_links())
+                await db.save_mesh_telemetry(meshnodes.BOOK.take_telemetry())
+                await db.save_mesh_positions(meshnodes.BOOK.take_positions())
+            except Exception:
+                pass
 
     async def _crowd_loop(self) -> None:
         """Fills crowd_buckets with each finished bucket, for every bucket
@@ -349,9 +448,15 @@ class BlueWatchDaemon:
                     if time.monotonic() - last_trusted_sync >= 60:
                         last_trusted_sync = time.monotonic()
                         await self._sync_trusted_networks(trusted)
+                        try:
+                            from .watchnames import compile_names
+                            watch.watch_names = compile_names((await db.get_settings()).watch_names)
+                        except Exception as e:
+                            logger.debug(f"Wi-Fi: watch names: {e}")
                     hit, event = watch.feed(frame, ts)
                     if hit is not None:
                         pending[hit.mac] = hit
+                        livesignal.LIVE.note(hit.mac, hit.rssi, "wifi")
                     if event is not None:
                         wifi_sniffer.note_event(event)
                         await self._notifications.on_wifi_event(event)
@@ -396,6 +501,21 @@ class BlueWatchDaemon:
         except Exception as e:
             logger.debug(f"Trusted networks sync failed: {e}")
 
+    async def _store_lorawan_hit(self, hit) -> None:
+        """A LoRaWAN operator heard by a LoRa sniffer (lorawan.py): one device
+        per operator, keyed by its NetID, radio "lora"."""
+        from . import lorawan
+        db_device, is_new = await db.upsert_device(
+            mac=hit.key, vendor=hit.state.get("operator"), friendly_name=hit.name, rssi=hit.rssi,
+            service_uuids=[lorawan.TAG], bt_type="lora", rf_state=hit.state,
+        )
+        if self._web_server is not None:
+            try:
+                await self._web_server.broadcast_sighting(_device_to_json(db_device))
+            except Exception as e:
+                logger.debug(f"Live-event broadcast failed: {e}")
+        await self._notifications.on_device_seen(db_device, is_new)
+
     async def _store_wifi_hits(self, hits: dict) -> None:
         for hit in hits.values():
             try:
@@ -422,6 +542,8 @@ class BlueWatchDaemon:
         what was actually heard since the previous pass -- nothing is
         replayed from a cache, so a device that has left stops being seen."""
         last_prune = 0.0
+        last_zones = 0.0
+        learned, learned_at = "", 0.0
         while self.running:
             await asyncio.sleep(EARS_FLUSH_SECONDS)
             try:
@@ -433,8 +555,21 @@ class BlueWatchDaemon:
                     # measuring from BlueWatch's own radio.
                     for device in devices:
                         device.rssi = None
-                    await self._ingest_scanned(devices)
+                    stored = await self._ingest_scanned(devices)
+                    for mac, ear_id, *_ in rows:
+                        dev, is_new = stored.get(mac, (None, False))
+                        await self._perimeter(dev, ear_id, is_new)
                 await db.record_ear_heard(rows)
+                if time.monotonic() - last_zones > 60:
+                    last_zones = time.monotonic()
+                    from . import perimeter
+                    quiet = await db.get_raw_setting("perimeter_quiet") or "auto"
+                    if quiet == "auto":
+                        if time.monotonic() - learned_at > 6 * 3600 or not learned:
+                            learned = perimeter.learn_quiet(await db.get_hourly_profile())
+                            learned_at = time.monotonic()
+                        quiet = learned
+                    perimeter.WATCH.set_zones(await db.list_ears(), await db.get_raw_setting("perimeter_main_zone"), quiet)
                 if time.monotonic() - last_prune > 6 * 3600:
                     last_prune = time.monotonic()
                     await db.prune_ear_heard()
@@ -527,8 +662,14 @@ class BlueWatchDaemon:
         ticks = 0
         while self.running:
             try:
+                if ticks % 12 == 0:
+                    db.EXCLUDE.load(await db.get_raw_setting("exclude_list"))
                 settings = await db.get_settings()
-                await db.record_type_alerts(settings.type_alert_types, settings.watched_return_minutes)
+                types = tuple(settings.type_alert_types)
+                if settings.drone_alert_enabled and "drone" not in types:
+                    types += ("drone",)
+                await db.record_type_alerts(types, settings.watched_return_minutes,
+                                            min_confidence=settings.min_alert_confidence)
                 ticks += 1
                 if ticks % 720 == 0:  # about hourly
                     await db.cleanup_type_alerts()
@@ -604,14 +745,31 @@ class BlueWatchDaemon:
         if os.environ.get("BLUEWATCH_RTL433", "1") == "0":
             logger.info("Sub-GHz (rtl_433) discovery disabled by BLUEWATCH_RTL433=0")
             return
-        scanner: Optional[Rtl433Scanner] = None
-        running_plan = None
+        from . import sdr
+        # One rtl_433 per SDR with an rtl_433 role (sdr.py). Keyed by the
+        # SDR's key; "default" when no SDR can be listed (not Linux), which
+        # keeps the old single-dongle setup.
+        scanners: dict[str, tuple[tuple, Rtl433Scanner]] = {}
+        retry_at: dict[str, float] = {}
         try:
             rfband.BAND.load_history(
                 await db.get_rf_band_history(datetime.now() - timedelta(hours=rfband.HISTORY_HOURS)), datetime.now())
         except Exception as e:
             logger.debug(f"Band monitor history not loaded: {e}")
+        try:
+            n = await db.backfill_rf_readings()
+            if n:
+                logger.info(f"Weather stations: {n} readings taken over from the RF log")
+        except Exception as e:
+            logger.debug(f"Weather-station backfill: {e}")
+        try:
+            n = await db.backfill_rf_hits()
+            if n:
+                logger.info(f"RF day ring: {n} entries taken over from the RF log")
+        except Exception as e:
+            logger.debug(f"RF day ring backfill: {e}")
         last_band_settings = 0.0
+        last_plan = 0.0
         while self.running:
             if time.monotonic() - last_band_settings >= 60:
                 last_band_settings = time.monotonic()
@@ -621,59 +779,96 @@ class BlueWatchDaemon:
                     rfband.BAND.min_minutes = settings.rf_jam_minutes
                 except Exception as e:
                     logger.debug(f"Band monitor settings: {e}")
-            try:
-                enabled, frequencies = await db.get_rtl433_settings()
-                meters = await db.get_rtl433_meters()
-            except Exception as e:
-                logger.warning(f"Could not read rtl_433 settings: {e}")
-                enabled, frequencies, meters = True, None, "off"
-
-            if not enabled and scanner is not None:
-                await scanner.stop()
-                scanner = None
-                running_plan = None
-            elif enabled and (scanner is None or (frequencies, meters) != running_plan):
-                if scanner is not None:
-                    await scanner.stop()
+            if time.monotonic() - last_plan >= 30 or (sdr.HOLD_UNTIL > time.monotonic() and scanners):
+                last_plan = time.monotonic()
+                try:
+                    enabled, frequencies = await db.get_rtl433_settings()
+                    meters = await db.get_rtl433_meters()
+                    roles = sdr.load_roles(await db.get_raw_setting("sdr_roles"))
+                except Exception as e:
+                    logger.warning(f"Could not read rtl_433 settings: {e}")
+                    enabled, frequencies, meters, roles = True, None, "off", {}
                 freq_list = [f.strip() for f in frequencies.split(",") if f.strip()] if frequencies else None
-                scanner = Rtl433Scanner()
-                if await scanner.start(frequencies=freq_list, meters=meters):
-                    running_plan = (frequencies, meters)
+                devices = sdr.discover()
+                wanted_rtl: dict[str, tuple] = {}
+                if not devices:
+                    if enabled:
+                        wanted_rtl["default"] = (None, tuple(freq_list or ()), meters, True)
                 else:
-                    scanner = None  # no dongle/binary -- try again next check
+                    band_taken = False
+                    for dev, role in sdr.plan(devices, roles):
+                        sdr.STATUS[dev.key] = {**dev.as_dict(), "role": role, **{k: v for k, v in sdr.STATUS.get(dev.key, {}).items() if k in ("state", "error")}}
+                        if role == "rtl433" and enabled:
+                            wanted_rtl[dev.key] = (dev.rtl433_device_arg(), tuple(freq_list or ()), meters, not band_taken)
+                            band_taken = True
+                        elif role == "rtl433-868":
+                            wanted_rtl[dev.key] = (dev.rtl433_device_arg(), tuple(sdr.FREQS_868), "off", not band_taken)
+                            band_taken = True
+                        else:
+                            sdr.STATUS[dev.key]["state"] = "off"
+                    for key in [k for k in sdr.STATUS if k not in {d.key for d in devices}]:
+                        del sdr.STATUS[key]
+                if time.monotonic() < sdr.HOLD_UNTIL:
+                    wanted_rtl = {}      # a radio's serial is being written (sdr.write_serial)
+                for key in [k for k in scanners if scanners[k][0] != wanted_rtl.get(k)]:
+                    await scanners.pop(key)[1].stop()
+                sdr.RTL_OPEN = len(scanners)
+                for key, conf in wanted_rtl.items():
+                    if key in scanners or time.monotonic() < retry_at.get(key, 0):
+                        continue
+                    dev_arg, freqs, mtr, band = conf
+                    scanner = Rtl433Scanner(device_arg=dev_arg, band_monitor=band, name="" if key == "default" else key)
+                    if await scanner.start(frequencies=list(freqs) or None, meters=mtr):
+                        scanners[key] = (conf, scanner)
+                        sdr.RTL_OPEN = len(scanners)
+                        sdr.STATUS.setdefault(key, {}).update(state="running", error=None)
+                    else:
+                        retry_at[key] = time.monotonic() + 120
+                        sdr.STATUS.setdefault(key, {}).update(state="not started", error="rtl_433 could not open the radio")
 
-            if scanner is not None:
+            for key, (_, scanner) in list(scanners.items()):
                 try:
                     for device in await scanner.scan():
-                        try:
-                            await db.log_rf_event(
-                                model=device.model,
-                                device_key=device.key,
-                                rssi=device.rssi,
-                                raw=device.raw,
-                            )
-                        except Exception as e:
-                            logger.debug(f"rf_log insert failed: {e}")
-                        rf_state = {k: v for k, v in device.raw.items() if k not in self._RTL433_METADATA_KEYS} or None
-                        db_device, is_new = await db.upsert_device(
-                            mac=device.key,
-                            friendly_name=device.label,
-                            rssi=int(device.rssi) if device.rssi is not None else None,
-                            bt_type="rf",
-                            rf_state=rf_state,
-                        )
-                        if self._web_server is not None:
-                            try:
-                                await self._web_server.broadcast_sighting(_device_to_json(db_device))
-                            except Exception as e:
-                                logger.debug(f"Live-event broadcast failed: {e}")
-                        await self._notifications.on_device_seen(db_device, is_new)
+                        await self._store_rtl433_device(device)
                 except Exception as e:
-                    logger.error(f"rtl_433 ingest error: {e}")
+                    logger.error(f"rtl_433 ingest error ({key}): {e}")
             await self._store_band_monitor()
-            await asyncio.sleep(self._RTL433_INTERVAL if scanner else 30)
-        if scanner is not None:
+            await asyncio.sleep(self._RTL433_INTERVAL if scanners else 30)
+        for _, scanner in scanners.values():
             await scanner.stop()
+
+    async def _store_rtl433_device(self, device) -> None:
+        livesignal.LIVE.note(device.key, device.rssi, "rf")
+        try:
+            await db.log_rf_event(model=device.model, device_key=device.key, rssi=device.rssi, raw=device.raw)
+        except Exception as e:
+            logger.debug(f"rf_log insert failed: {e}")
+        if device.key:
+            cat = rfactivity.category(device.model, device.raw)
+            try:
+                await db.save_rf_hit(device.key, cat, rfactivity.info(cat, device.raw))
+            except Exception as e:
+                logger.debug(f"RF day ring entry not saved: {e}")
+        values = rfstations.stored_values(device.raw)
+        if device.key and rfstations.is_station(device.model, values):
+            try:
+                await db.save_rf_reading(device.key, values, device.rssi)
+            except Exception as e:
+                logger.debug(f"Weather-station reading not saved: {e}")
+        rf_state = {k: v for k, v in device.raw.items() if k not in self._RTL433_METADATA_KEYS} or None
+        db_device, is_new = await db.upsert_device(
+            mac=device.key,
+            friendly_name=device.label,
+            rssi=int(device.rssi) if device.rssi is not None else None,
+            bt_type="rf",
+            rf_state=rf_state,
+        )
+        if self._web_server is not None:
+            try:
+                await self._web_server.broadcast_sighting(_device_to_json(db_device))
+            except Exception as e:
+                logger.debug(f"Live-event broadcast failed: {e}")
+        await self._notifications.on_device_seen(db_device, is_new)
 
     async def _store_band_monitor(self) -> None:
         """Store finished band-monitor buckets and jamming periods, and
@@ -1011,6 +1206,7 @@ class BlueWatchDaemon:
 
                     # Trigger notification checks
                     await self._notifications.on_device_seen(db_device, is_new)
+                    await self._perimeter(db_device, 0, is_new)
 
                     # A randomized MAC has no fixed vendor to find and a
                     # WiGLE record for it would belong to a past rotation,

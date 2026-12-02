@@ -10,12 +10,16 @@ import aiohttp
 
 from . import advdecode, db
 from .classifier import (
-    TYPE_TRACKER, COMPANY_ID_APPLE, COMPANY_ID_MICROSOFT, COMPANY_ID_SAMSUNG,
+    TYPE_TRACKER, TYPE_DRONE, COMPANY_ID_APPLE, COMPANY_ID_MICROSOFT, COMPANY_ID_SAMSUNG,
     _walk_apple_tlvs, _short_uuid,
 )
 from .config import NTFY_SERVER
 from .db import Device, Settings
 
+
+# Type alerts wait for a second hit (see on_device_seen).
+HIT_SPACING = 0.4      # seconds between the two hits, at least
+HIT_WINDOW = 600       # seconds the first hit waits for the second
 logger = logging.getLogger(__name__)
 
 # Payloads that make a phone show a pairing popup -- what BLE spam tools
@@ -45,6 +49,59 @@ def _is_pairing_popup_advert(device: Device) -> bool:
     if samsung and samsung.startswith(_SAMSUNG_POPUP_PREFIXES):
         return True
     return any(_short_uuid(u) == _FAST_PAIR_SHORT_UUID for u in (device.service_data or {}))
+
+
+def _popup_signature(device: Device) -> Optional[bytes]:
+    """What product a pairing pop-up advert claims to be: the Apple message
+    with its model bytes, the Fast Pair model ID, the Swift Pair or Samsung
+    payload head. A real accessory keeps one; a spam tool walks a list."""
+    mfg = device.manufacturer_data or {}
+    apple = mfg.get(COMPANY_ID_APPLE)
+    if apple:
+        for t, body in _walk_apple_tlvs(apple):
+            if t in _APPLE_POPUP_TYPES:
+                return bytes([t]) + bytes(body[:3])
+    for u, data in (device.service_data or {}).items():
+        if _short_uuid(u) == _FAST_PAIR_SHORT_UUID and isinstance(data, (bytes, bytearray)) and len(data) == 3:
+            return b"FP" + bytes(data)
+    ms = mfg.get(COMPANY_ID_MICROSOFT)
+    if ms and ms[:1] == bytes([_MS_SWIFT_PAIR_BEACON_ID]):
+        return b"MS" + bytes(ms[:6])
+    samsung = mfg.get(COMPANY_ID_SAMSUNG)
+    if samsung and samsung.startswith(_SAMSUNG_POPUP_PREFIXES):
+        return b"SS" + bytes(samsung[:8])
+    return None
+
+
+class PopupWalkWatch:
+    """One address claiming to be several different products within a minute
+    (AirPods, then Beats, then a Pixel Buds ...): what BLE spam tools do when
+    they cycle through their lists from one address. Idea: All-Radio-Tools'
+    BLE spam detector (signatures from Bluetooth-LE-Spam / Wall of Flippers)."""
+
+    WINDOW_SECONDS = 60
+    MIN_PRODUCTS = 4
+
+    def __init__(self) -> None:
+        self._seen: dict[str, dict[bytes, datetime]] = {}
+        self._alerted: dict[str, datetime] = {}
+
+    def seen(self, mac: str, signature: Optional[bytes], now: datetime) -> int:
+        """Number of different products this address claimed lately, when that
+        just crossed MIN_PRODUCTS; else 0."""
+        if signature is None:
+            return 0
+        sigs = self._seen.setdefault(mac, {})
+        sigs[signature] = now
+        for k in [k for k, t in sigs.items() if (now - t).total_seconds() > self.WINDOW_SECONDS]:
+            del sigs[k]
+        if len(self._seen) > 5000:
+            for m in list(self._seen)[:1000]:
+                del self._seen[m]
+        if len(sigs) >= self.MIN_PRODUCTS and (mac not in self._alerted or (now - self._alerted[mac]).total_seconds() > 900):
+            self._alerted[mac] = now
+            return len(sigs)
+        return 0
 
 
 class TagFloodWatch:
@@ -118,8 +175,85 @@ class TagFloodWatch:
         return False
 
 
+class ApproachWatch:
+    """A device's signal climbing fast: someone carrying it is coming closer.
+    Idea from lukeswitz/AntiHunter's baseline "significant RSSI change"
+    (AGPL, idea only); thresholds are BlueWatch's own."""
+
+    WINDOW = timedelta(minutes=3)
+    RISE_DB = 15
+    LOUD_DBM = -70
+    COOLDOWN = timedelta(minutes=30)
+
+    def __init__(self) -> None:
+        self._readings: dict[str, deque] = {}
+        self._last_alert: dict[str, datetime] = {}
+
+    def seen(self, mac: str, rssi: Optional[int], now: datetime) -> Optional[int]:
+        """Note a reading. Returns the rise in dB when this is an approach."""
+        if rssi is None:
+            return None
+        q = self._readings.setdefault(mac, deque())
+        q.append((now, int(rssi)))
+        while q and now - q[0][0] > self.WINDOW:
+            q.popleft()
+        low = min(r for _, r in q)
+        rise = int(rssi) - low
+        if rise < self.RISE_DB or int(rssi) < self.LOUD_DBM:
+            return None
+        last = self._last_alert.get(mac)
+        if last and now - last < self.COOLDOWN:
+            return None
+        self._last_alert[mac] = now
+        q.clear()
+        return rise
+
+
 # Minimum gap between two notifications of the same noisy kind.
 NOISY_ALERT_COOLDOWN = timedelta(minutes=30)
+
+class DroneSwarmWatch:
+    """Several new drones within a short window (Fieldwatch 1.2.0's swarm
+    warning, without its distance filter: every drone counts)."""
+
+    WINDOW_MINUTES = 10
+    MIN_DRONES = 3
+
+    def __init__(self) -> None:
+        self._new: dict[str, datetime] = {}
+        self.count = 0
+
+    def seen(self, mac: str, now: datetime) -> bool:
+        """Record a newly seen drone; True when the window holds MIN_DRONES."""
+        self._new[mac] = now
+        for m in [m for m, t in self._new.items() if (now - t).total_seconds() > self.WINDOW_MINUTES * 60]:
+            del self._new[m]
+        self.count = len(self._new)
+        return self.count >= self.MIN_DRONES
+
+
+def _drone_message(device: Device) -> str:
+    """Name, address and what the drone says about itself (Remote ID)."""
+    lines = [f"{device.friendly_name or device.vendor or 'Drone'} ({device.mac})"]
+    state = {}
+    for src in (getattr(device, "rf_state", None), getattr(device, "drone_state", None)):
+        if isinstance(src, dict):
+            state.update({k: v for k, v in src.items() if isinstance(v, (str, int, float))})
+    lat, lon = state.get("latitude"), state.get("longitude")
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+        lines.append(f"Position {lat:.5f}, {lon:.5f}")
+    if isinstance(state.get("altitude_m"), (int, float)):
+        lines.append(f"Altitude {state['altitude_m']} m")
+    ol, oo = state.get("operator_latitude"), state.get("operator_longitude")
+    if isinstance(ol, (int, float)) and isinstance(oo, (int, float)):
+        lines.append(f"Pilot {ol:.5f}, {oo:.5f}")
+    for key, label in (("uas_id", "ID"), ("operator_id", "Operator")):
+        if isinstance(state.get(key), str) and state[key]:
+            lines.append(f"{label} {state[key]}")
+    if isinstance(state.get("evidence"), str):
+        lines.append(state["evidence"])
+    return "\n".join(lines)
+
 
 def ntfy_url(settings: Settings) -> str:
     """Where a notification is posted: the server saved in Config > Alerts,
@@ -149,6 +283,12 @@ class NotificationManager:
         self._pairing_burst: deque[tuple[datetime, str]] = deque()
         self._ble_spam_flood_active = False  # true while over threshold, so we alert once per burst, not every sighting
         self._tag_flood = TagFloodWatch()
+        self._first_hit: dict[str, datetime] = {}   # MAC -> first hit of a pending type alert
+        self._approach = ApproachWatch()
+        self._drone_swarm = DroneSwarmWatch()
+        self._popup_walk = PopupWalkWatch()
+        self._watch_names_text: Optional[str] = None
+        self._watch_names: list = []
         # Tracker "FOLLOW" alert: MACs already alerted for this run, so a
         # lingering tracker notifies once rather than on every sighting
         # once past threshold. In-memory only -- see class docstring below
@@ -272,6 +412,8 @@ class NotificationManager:
         """
         if not self._settings or not self._settings.ntfy_enabled:
             return
+        if device.ignored and device.first_seen is None:
+            return  # on the never-store list
 
         now = datetime.now()
         prev_seen = self._prev_seen.get(device.mac)
@@ -288,8 +430,8 @@ class NotificationManager:
         # automatic classification is computed on the fly -- so use the same
         # computed type the dashboard shows, or a Flipper/drone/camera that
         # was never manually typed would never trigger this alert.
-        from .classifier import classify_device, get_type_label
-        device_type = device.device_type or classify_device(
+        from .classifier import CONFIDENCE_RANK, classify_device_detail, get_type_label
+        auto_type, grade, _ = classify_device_detail(
             device.vendor,
             device.friendly_name,
             device.service_uuids,
@@ -299,6 +441,17 @@ class NotificationManager:
             service_data=device.service_data,
             mac=device.mac,
         )
+        device_type = device.device_type or auto_type
+        # Too unsure for a type alert (Config > Alerts > minimum confidence).
+        # Manual types and drones always count.
+        # A confidence set by hand decides.
+        manual = getattr(device, "manual_confidence", None)
+        floor = CONFIDENCE_RANK.get(self._settings.min_alert_confidence, 1)
+        if manual in CONFIDENCE_RANK:
+            sure_enough = CONFIDENCE_RANK[manual] >= floor
+        else:
+            sure_enough = (bool(device.device_type) or device_type == TYPE_DRONE
+                           or CONFIDENCE_RANK.get(grade or "high", 3) >= floor)
         # Fake-tracker flood: one alert for the flood, and no per-tag alerts
         # while it lasts.
         tag_flood = False
@@ -316,11 +469,29 @@ class NotificationManager:
             tag_flood = self._tag_flood.active
 
         type_alert_sent = False
-        if device_type and device_type in self._settings.type_alert_types and not tag_flood:
+        if device_type and device_type in self._settings.type_alert_types and not tag_flood and sure_enough:
             should_alert = is_new
             if not should_alert and prev_seen is not None:
                 gap_minutes = (now - prev_seen).total_seconds() / 60
                 should_alert = gap_minutes >= self._settings.watched_return_minutes
+            # Two hits before a type alert: one advert can be a corrupted
+            # packet or a passing spoof, so wait for the device to be heard
+            # again (at least HIT_SPACING later, within HIT_WINDOW). Drones
+            # and anything typed or graded by hand alert at once. Idea from
+            # valleytechsolutions/Dragon-Detector (MIT); own code.
+            at_once = device_type == TYPE_DRONE or bool(device.device_type) or manual in CONFIDENCE_RANK
+            first_hit = self._first_hit.get(device.mac)
+            if first_hit is not None and (now - first_hit).total_seconds() > HIT_WINDOW:
+                del self._first_hit[device.mac]
+                first_hit = None
+            if should_alert and not at_once and first_hit is None:
+                if len(self._first_hit) > 5000:
+                    self._first_hit.clear()
+                self._first_hit[device.mac] = now
+                should_alert = False
+            elif first_hit is not None and (now - first_hit).total_seconds() >= HIT_SPACING:
+                del self._first_hit[device.mac]
+                should_alert = True
             if should_alert:
                 type_alert_sent = True
                 type_label = get_type_label(device_type)
@@ -332,10 +503,65 @@ class NotificationManager:
                     tags=["warning", "bluetooth"],
                 )
 
+        # Drones: any drone, whatever its signal, at first sighting and again
+        # after an absence; plus one alert when several new ones show up
+        # together (DroneSwarmWatch).
+        if device_type == TYPE_DRONE and self._settings.drone_alert_enabled:
+            should_alert = is_new or (prev_seen is not None and (now - prev_seen).total_seconds() / 60
+                                      >= self._settings.watched_return_minutes)
+            if should_alert and not type_alert_sent:
+                type_alert_sent = True
+                await self._send_notification(
+                    title="⚠ Drone nearby",
+                    message=_drone_message(device),
+                    priority=5,
+                    tags=["warning", "helicopter"],
+                )
+            if is_new and self._drone_swarm.seen(device.mac, now):
+                await self._send_notification(
+                    title="⚠ Several drones",
+                    message=f"{self._drone_swarm.count} new drones in the last "
+                            f"{DroneSwarmWatch.WINDOW_MINUTES} minutes.",
+                    priority=5,
+                    tags=["warning", "helicopter"],
+                    cooldown_key="drone_swarm",
+                )
+
+        # Names the owner watches for, on Bluetooth names and Wi-Fi network
+        # names alike (watchnames.py).
+        if self._settings.watch_names and device.friendly_name:
+            from .watchnames import compile_names, match as watch_match
+            if self._watch_names_text != self._settings.watch_names:
+                self._watch_names_text = self._settings.watch_names
+                self._watch_names = compile_names(self._settings.watch_names)
+            line = watch_match(device.friendly_name, self._watch_names)
+            should_alert = is_new or (prev_seen is not None and (now - prev_seen).total_seconds() / 60
+                                      >= self._settings.watched_return_minutes)
+            if line and should_alert:
+                radio = "Wi-Fi" if device.bt_type == "wifi" else "Bluetooth"
+                await self._send_notification(
+                    title=f"👁 {device.friendly_name}",
+                    message=f"A name you watch for ({line}) on {radio}\n{device.mac}",
+                    priority=4,
+                    tags=["eyes", "bluetooth" if radio == "Bluetooth" else "signal_strength"],
+                )
+
         # BLE advertisement-flood ("spam") detection -- independent of
         # categorization/watch state, same reasoning as the type alert
         # above. See _check_ble_spam_flood()'s own docstring.
         await self._check_ble_spam_flood(device, now)
+        if self._settings.ble_spam_alert_enabled:
+            n = self._popup_walk.seen(device.mac, _popup_signature(device), now)
+            if n:
+                await self._send_notification(
+                    title="⚠ BLE spam tool",
+                    message=f"One address ({device.mac}) claimed to be {n} different products within a minute. "
+                            "Real accessories keep one identity; spam tools such as a Flipper Zero walk a list "
+                            "to make pairing pop-ups appear on nearby phones.",
+                    priority=4,
+                    tags=["warning", "bluetooth"],
+                    cooldown_key="popup_walk",
+                )
 
         # Tracker persistence ("FOLLOW") alert -- also independent of
         # categorization, and deliberately checked even for a device the
@@ -429,6 +655,17 @@ class NotificationManager:
             # Update last seen time
             self._watched_last_seen[device.mac] = now
 
+            if self._settings.notify_watched_approach:
+                rise = self._approach.seen(device.mac, await db.get_last_rssi(device.mac), now)
+                if rise:
+                    name = device.friendly_name or device.vendor or device.mac
+                    await self._send_notification(
+                        title="Watched Device Approaching",
+                        message=f"{name}: signal up {rise} dB in the last few minutes",
+                        priority=4,
+                        tags=["walking", "bluetooth"],
+                    )
+
     async def on_wifi_event(self, event) -> None:
         """A Wi-Fi attack that is not a device (wifi.Event: a deauth flood or
         an evil twin). WifiWatch already rate-limits each one."""
@@ -442,12 +679,49 @@ class NotificationManager:
             cooldown_key=f"wifi:{event.kind}:{event.key}",
         )
 
+    async def on_perimeter(self, event) -> None:
+        """Perimeter watch (perimeter.py): something coming in from the edge
+        of the property, or an unknown device at the edge at night."""
+        if not self._settings or not self._settings.ntfy_enabled:
+            return
+        await self._send_notification(title=event.title, message=event.message, priority=4,
+                                      tags=["warning", "house"], cooldown_key=f"perimeter:{event.kind}:{event.mac}")
+
+    async def on_mesh_node(self, kind: str, row: dict) -> None:
+        """Mesh 2 alerts: a mesh node heard for the first time, or again after
+        days away (meshnodes.BACK_AFTER_DAYS). Switched on on the Mesh 2 page."""
+        if not self._settings or not self._settings.ntfy_enabled:
+            return
+        net = "MeshCore" if row.get("network") == "meshcore" else "Meshtastic"
+        name = row.get("name") or row.get("short_name") or row.get("node") or "?"
+        role = f" ({row['role']})" if row.get("role") else ""
+        if kind == "back":
+            title = f"Mesh node back: {name}"
+            message = f"{net} node {name}{role} is heard again after {row.get('away_days', '?')} days away."
+        else:
+            title = f"New mesh node: {name}"
+            message = f"{net} node {name}{role} was heard for the first time."
+        await self._send_notification(title=title, message=message, priority=2, tags=["satellite"],
+                                      cooldown_key=f"mesh:{kind}")
+
     async def on_rf_jam(self, event: dict) -> None:
         """A band's noise floor stayed far above normal (rfband.py): what a
         car-key or alarm jammer looks like from a fixed receiver."""
         if not self._settings or not self._settings.ntfy_enabled or not self._settings.rf_jam_alert_enabled:
             return
         minutes = max(1, int((datetime.now() - event["started"]).total_seconds() // 60))
+        if event.get("kind") == "broadband":
+            await self._send_notification(
+                title=f"Possible RF jamming on several bands ({event['freq']} MHz)",
+                message=(
+                    f"The noise floor rose {event['delta']:+.0f} dB over normal on {event['freq']} MHz at the same time. "
+                    "One ordinary transmitter rarely covers these bands together; a wideband jammer does."
+                ),
+                priority=4,
+                tags=["warning", "radio"],
+                cooldown_key="rf_jam:broadband",
+            )
+            return
         await self._send_notification(
             title=f"Possible RF jamming on {event['freq']} MHz",
             message=(

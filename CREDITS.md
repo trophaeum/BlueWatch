@@ -430,3 +430,222 @@ copied.
   ideas only, no code): detecting beacon floods, Karma/MANA rogue access
   points and PMKID/handshake harvesting from Wi-Fi ears. Thresholds and
   implementation are BlueWatch's own.
+
+## Review pass 2026-11-22 (AntiHunter review 3)
+
+- [lukeswitz/AntiHunter](https://github.com/lukeswitz/AntiHunter) (AGPL-3.0,
+  firmware `480feff3`, ideas only, no code copied):
+  - Which Bluetooth SIG numbers were worth a type. Every number in
+    `bluewatch/sigtypes.py` was checked one by one against the
+    [Bluetooth SIG assigned numbers](https://bitbucket.org/bluetooth-SIG/public)
+    (`member_uuids.yaml`, `service_uuids.yaml`, `company_identifiers.yaml`),
+    and the type mapping is BlueWatch's own. Two of AntiHunter's labels
+    disagree with the registry and are corrected (`0x0043` Parrot
+    Automotive, `0x0089` GN Hearing).
+  - The malformed-advert check (`validateBleAdvStructure`).
+  - Rotation gap and RSSI continuity as extra evidence when linking
+    randomized addresses (`randomization.cpp`).
+- [meshtastic/firmware](https://github.com/meshtastic/firmware) (GPL-3.0,
+  fact only): Wi-Fi nodes announce `_meshtastic._tcp` over mDNS with
+  `shortname`, `id` and `pio_env` TXT records (`src/mesh/wifi/WiFiAPClient.cpp`).
+- Mesh log (`bluewatch/meshlog.py`, the Mesh page): reads public-channel
+  messages through [meshcore_py](https://github.com/meshcore-dev/meshcore_py)
+  (MIT) and the [meshtastic](https://github.com/meshtastic/python) Python
+  library (GPL-3.0). Both are optional extras (`pip install bluewatch[mesh]`),
+  installed separately and imported only when a node is configured; no code
+  from either is included in BlueWatch. The public keys come from the
+  firmware: MeshCore's `PUBLIC_GROUP_PSK` (companion_radio/MyMesh.cpp) and
+  Meshtastic's one-byte default-key shorthand. Reading a stock node over USB
+  is the approach of TheRealSirHaXalot/AntiHunter-Command-Control-PRO (MIT).
+- [TheRealSirHaXalot/AntiHunter-Command-Control-PRO](https://github.com/TheRealSirHaXalot/AntiHunter-Command-Control-PRO)
+  (MIT): about 75 registered vendor names from `vendor_rules.tsv` as vendor
+  patterns (cameras, cellular routers, ISP gateways, alarm and appliance
+  makers, medical makers), and the idea behind the "Rollout clue"
+  (`sequentialMac` fleet rule): several units from one maker with
+  near-consecutive addresses.
+- AntiHunter (idea only): "Watched Target Approaching", from its baseline's
+  "significant RSSI change".
+- AntiHunter Sentinel (facts and ideas, no code) for Wi-Fi ears:
+  - Header fingerprints that name the tool behind deauth frames: Marauder,
+    aireplay-ng, mdk4, ESP deauther and bettercap.
+  - Authentication and WPA3 SAE floods, probe request floods.
+  - Forged beacons: a static timestamp, Bruce's fixed Karma BSSID, an
+    absurd channel-switch countdown, and Quiet-element abuse.
+  - Thresholds and implementation are BlueWatch's own.
+- [opendroneid/opendroneid-core-c](https://github.com/opendroneid/opendroneid-core-c)
+  (Apache-2.0, layout only): Remote ID over Wi-Fi NAN action frames
+  (cluster address, service ID `88:69:19:9D:92:09`, Service Descriptor
+  attribute).
+- LoRa listener decoding (`bluewatch/lorasniff.py`): the packet formats
+  and the public keys come from reading the
+  [Meshtastic firmware](https://github.com/meshtastic/firmware) (GPL-3.0:
+  `RadioInterface.h` header, `CryptoEngine.cpp` AES-CTR nonce,
+  `Channels.cpp`/`Channels.h` default key and channel hash) and
+  [MeshCore](https://github.com/meshcore-dev/MeshCore) (MIT: `Packet.h`,
+  `Mesh.cpp`, `Utils.cpp` encrypt-then-MAC, `BaseChatMesh.cpp` group text).
+  These are protocol facts, reimplemented here; no code was copied.
+
+## Review pass 2026-11-25 (Fieldwatch catalogs 115-118)
+
+- [OffGridPete/Fieldwatch](https://github.com/OffGridPete/Fieldwatch)
+  1.2.2, catalogs 115-118 (MIT): Icon Health and Fitness, Otodata, Procon,
+  Pura, ResMed, Sennheiser, Turtle Beach, Trackunit, Victron and Vivint
+  company IDs (checked against the SIG list); Air Lift, Danlaw, Directed,
+  Lippert, Kia, Motive, BlueParrott, OontZ, Soundstream, Dreo, Grundfos,
+  LEDnetWF, SteamVR Lighthouse, PrepWizard, Rinnai, Kuna, iTAG and M5Porkchop
+  names; toy drone, EZ Lynk, Kia, Motive, Redtiger and VIOFO networks; Tuya,
+  Midea and UniFi setup networks; HughesNet, Ubee, SonicWall, Optimum and
+  Toast networks; the M5Porkchop vendor element.
+- [kismetwireless/kismet](https://github.com/kismetwireless/kismet)
+  (GPL-2.0, idea only, no code): keep rtl_433's signal levels within sane
+  bounds and clean garbled model and id fields before they become a device.
+
+## Review pass 2026-11-22 (Fieldwatch catalog 114, SquachWatch-CYD v1.50)
+
+- [OffGridPete/Fieldwatch](https://github.com/OffGridPete/Fieldwatch)
+  catalog 114 (MIT): Acuity lighting, iRobot, JLG ClearSky, Phillips Connect
+  (company IDs checked against the SIG list), Cobra and GM phone-as-key
+  (`0xFE48`) services, Brilliant Labs Frame / Halo, Mentra Live and Even G2
+  glasses, Cardo, TOZO, ELK-BLEDO, GLI, Gree, LG appliance, Mazda, Rove and
+  RNode names, Steiner / Burris / Pulsar / HIKMICRO optics, TBS Crossfire,
+  IOSiX ELD and car hotspot networks.
+- [skizzophrenic/SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD)
+  v1.46-1.50 (GPL-3.0, facts only, no code copied): the IEEE-checked address
+  blocks of Cradlepoint and Sierra AirLink in-vehicle routers, Wyze (newer
+  blocks), SimpliSafe, BlackVue, 70mai, Thinkware, Lytx, Samsara, Rokid,
+  Vuzix and Sonos; dashcam and hidden-camera setup network names (including
+  the camera-UID shape); Sonos `0xFE07`; Google Home's setup network; the
+  HomePod from Apple's "Hey Siri" message
+  ([furiousMAC/continuity](https://github.com/furiousMAC/continuity)); and
+  Meta's `0x058E` being Quest headsets rather than glasses.
+
+## LoRaWAN operators, drone and name alerts (2026-11-22)
+
+- [LoRa Alliance NetID allocations](https://lora-alliance.org/lorawan-coverage/)
+  release R119 (July 2026): the operator and DevAddr block of every assigned
+  NetID, in `bluewatch/data/lorawan_netids.csv`.
+- [skizzophrenic/SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD)
+  v1.50 (ideas only, no code): naming the LoRaWAN operator from the DevAddr,
+  one detection per operator, and the "MY ALERTS" list of names to watch for.
+- [OffGridPete/Fieldwatch](https://github.com/OffGridPete/Fieldwatch) 1.2.0
+  (MIT, idea): the drone swarm warning. BlueWatch alerts on every drone
+  without a distance filter.
+
+## Review pass 2026-11-23 (Spectacle, ESP-GlassHole, AirHound, Kismet)
+
+- [kevinl95/Spectacle](https://github.com/kevinl95/Spectacle) (MIT) and
+  [surveillancewatch/ESP-GlassHole](https://github.com/surveillancewatch/ESP-GlassHole)
+  (AGPL-3.0, facts only): Ray-Ban Meta's `META_RB_GLASS` payload on Meta's
+  `0x058E` (from the banrays captures), and glasses names (Solos, XREAL,
+  Nreal, INMO, Rokid, Echo Frames, Monocle).
+- [dougborg/AirHound](https://github.com/dougborg/AirHound) (MIT): the
+  address blocks of security camera makers (Avigilon, Axis, FLIR, GeoVision,
+  Hanwha Vision, March Networks, Mobotix, Sunell).
+- [Kismet](https://github.com/kismetwireless/kismet) (GPL-2.0, facts only,
+  no code): drone network names from `kismet_uav.conf`, the Axon body camera
+  address prefix `12:20:13` and `Axon-X` name, and the published HackerComms
+  and DEFCONnect Meshtastic channel keys.
+- Kismet's Wi-Fi alerts `LONGSSID`, `FORMATSTRING`, `AIRJACKSSID` and
+  `BSSTIMESTAMP` (ideas only, own code in `wifi.py`): network names over 32
+  bytes or carrying format strings, AirJack's default name, and BSSID
+  spoofing seen as beacon timestamps jumping backwards.
+- [ToftMalone/All-Radio-Tools](https://github.com/ToftMalone/All-Radio-Tools)
+  (idea only): its BLE spam detector, the model for `PopupWalkWatch` (one
+  address claiming four or more products within a minute). The popup payloads
+  it looks for come from
+  [simondankelmann/Bluetooth-LE-Spam](https://github.com/simondankelmann/Bluetooth-LE-Spam)
+  and [K3YOMI/Wall-of-Flippers](https://github.com/K3YOMI/Wall-of-Flippers).
+- [valleytechsolutions/Dragon-Detector](https://github.com/valleytechsolutions/Dragon-Detector)
+  (MIT, ideas only, own code): the signal smoothing in the Live panel (median
+  of up to five samples, then an elapsed-time exponential filter that restarts
+  gently after a gap, `livesignal.py`), and waiting for a second hit before a
+  type alert (`notifications.py`, `db.record_type_alerts`).
+- [valleytechsolutions/Quartermaster](https://github.com/valleytechsolutions/Quartermaster)
+  and [LORA-Tunnel](https://github.com/valleytechsolutions/LORA-Tunnel) (MIT,
+  ideas and wire layout only, own code): the Mesh page's node list
+  (`meshnodes.py`), MeshCore adverts accepted only with a valid Ed25519
+  signature, Meshtastic NodeInfo role and Position, hop count and the MQTT flag
+  (`lorasniff.py`). Checked against Meshtastic's `mesh.proto` and MeshCore's
+  `payloads.md`.
+- [ALLFATHER-BV/wadamesh](https://github.com/ALLFATHER-BV/wadamesh) (GPL-3.0,
+  idea only, no code taken): the Mesh page's node radar, nodes placed by
+  distance and bearing from your own position with a list sorted by distance
+  (`meshradar.py`), after wadamesh's Nearby app, and the radar's look and
+  behaviour after its Constellation screensaver on the LilyGo T-Pager (a beam
+  turning once in six seconds with a 40 degree afterglow, a sonar ring each
+  time it passes north, nodes that flare when the beam crosses them, a ping
+  ring when a packet comes in, nodes fading with how long ago they were
+  heard). Redrawn from that description in our own code (canvas), not ported.
+- Mesh map on the Mesh page (`meshmap.py`), ideas only, own code, no
+  code copied from any of these:
+  [Yeraze/meshmonitor](https://github.com/Yeraze/meshmonitor) (BSD-3-Clause:
+  the map with clustered nodes, the hop distribution, solar nodes found from
+  their daily battery swing),
+  [Slofi/overmesh](https://github.com/Slofi/overmesh) (MIT: alerts for a new
+  node and for one heard again after a long gap),
+  [ruspea/MeshDash](https://github.com/ruspea/MeshDash) (GPL-3.0: cold nodes),
+  [pe1hvh/meshcore-gui](https://github.com/pe1hvh/meshcore-gui) and
+  [mattwynharris/Meshcore-Dashboard](https://github.com/mattwynharris/Meshcore-Dashboard)
+  (a MeshCore message's route through the repeaters on a map),
+  [apocas/meshtastic-groundcontrol](https://github.com/apocas/meshtastic-groundcontrol)
+  (Apache-2.0: links drawn thicker with more packets, the network graph),
+  [MeshAddicts/meshinfo](https://github.com/MeshAddicts/meshinfo) (GPL-3.0:
+  links from Meshtastic neighbour lists),
+  [ipnet-mesh/meshcore-hub](https://github.com/ipnet-mesh/meshcore-hub)
+  (GPL-3.0: an RSS feed of new nodes and messages),
+  [Daring-Designs/meshtastic-ui-ha](https://github.com/Daring-Designs/meshtastic-ui-ha)
+  (MIT: telemetry per node), and wadamesh beta_107 (favourite nodes). Map
+  tiles &copy; [OpenStreetMap](https://www.openstreetmap.org/copyright)
+  contributors.
+  The second round on Mesh 2 (coverage by direction from nodes heard
+  directly, records, busiest relays, signal against distance, the week grid,
+  new nodes per day and position trails of moving nodes) is our own ideas
+  and code, built on the same passive data.
+
+### SD-card reference data: Scrying Glass CYD and HaleHound (review 2026-11-25)
+
+Only the recognition data was read; the cards' attack payloads, wordlists,
+default passwords and CVE lists were left alone. Facts only, each checked
+against the IEEE registrant name before use:
+
+- GATT service and characteristic names (`data/gatt_names.csv`, shown in
+  the Scan Unit): [NordicSemiconductor/bluetooth-numbers-database](https://github.com/NordicSemiconductor/bluetooth-numbers-database)
+  (MIT), as packed on the Scrying Glass CYD SD card.
+- Drone makers' MAC blocks and the 13 ANSI/CTA-2063-A Remote ID serial
+  prefixes: HaleHound SD data pack (2026-11-11) `drone_oui.db` and
+  `drone_rid.db`. Blocks in shared IEEE Registration Authority space were
+  dropped (they would match unrelated makers).
+- Ring, Verkada, Genetec, Ubicquia, Utility Inc, Peplink, Sierra AirLink,
+  Luxottica and two-way radio makers' (Motorola Solutions, Tait, Icom,
+  Codan, Hytera) MAC blocks, the Peplink default network name, the
+  Motorola WM500 and Feniex C-4200 names: the Scrying Glass SD card's
+  `oui_le.csv`, `ssid_le.csv` and `ble_le.csv`, whose sources are the IEEE
+  registry, OUI-Spy, FlipDeFlock and vendor manuals. Rows it marks as
+  guesses ("inferred") were not taken, nor three "Meta" blocks that IEEE
+  lists under Apple and HPE.
+
+### Scarecrow (review 2026-11-25)
+
+[anubisdarkwatch/Scarecrow](https://github.com/anubisdarkwatch/Scarecrow)
+(CC BY 4.0), receive-only firmware for the Evil Crow RF V2. Ideas only, own
+code: a per-node RSSI calibration offset so an amplified listener and a plain
+one compare fairly (per ear and per listener for "nearest ear"), an alarm
+when several bands are loud at the same time (broadband jamming), and a
+noise floor that is slow to rise (buckets over the alert line stay out of
+"normal" until they fill most of a day).
+
+### BLE sensor readings (`sensordecode.py`, 2026-11-25)
+
+The list of sensors to support comes from the Theengs decoder's model list
+(as packed on the Scrying Glass CYD SD card). Theengs' own decoders are
+GPL-3.0 and were not used. Each layout is written from the maker's or the
+firmware's own published format: Ruuvi data formats 3 and 5
+(docs.ruuvi.com), the ATC1441 and pvvx custom thermometer firmware, the
+open Xiaomi MiBeacon object list, Qingping's FDCD service data,
+OpenWonderLabs/SwitchBotAPI-BLE, and the public Govee, Inkbird IBS-TH,
+ThermoPro TP35x, Aranet4, Oral-B and Tilt advertisement layouts.
+Encrypted payloads are left alone.
+
+### Ears page (2026-11-26)
+
+Own idea: the /ears page compares what the extra ears hear with BlueWatch's own radio (devices only an ear hears, which listener is nearer). No outside code or data.

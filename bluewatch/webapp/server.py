@@ -16,14 +16,59 @@ from typing import Optional
 
 from aiohttp import web
 
-from .. import archive, crowd, db, ears, rfband, rpa, timefmt, __version__
-from ..classifier import classify_device, get_type_icon, get_type_label, get_all_types, is_randomized_mac, is_macos_uuid, is_mdns_key, get_uuid_names, surveillance_evidence
+from .. import archive, crowd, db, ears, livesignal, meshlog, rfactivity, rfband, rfstations, rpa, timefmt, __version__
+from ..classifier import classify_device, classify_device_detail, get_type_icon, get_type_label, get_all_types, is_randomized_mac, is_macos_uuid, is_mdns_key, get_uuid_names, surveillance_evidence
 from ..config import NTFY_SERVER
 from ..patterns import generate_hourly_heatmap, generate_daily_heatmap
 from .radar_template import RADAR_TEMPLATE
 from .rf_template import RF_TEMPLATE
 from .crowd_template import CROWD_TEMPLATE
+from .mesh_template import MESH_TEMPLATE
+from .ears_template import EARS_TEMPLATE
 from .templates import ABOUT_TEMPLATE, HTML_TEMPLATE, LIVE_TEMPLATE, LOGIN_TEMPLATE, SETTINGS_TEMPLATE
+from . import ui2, whatsnew
+
+# 2.0 look: every page gets the shared top bar, a glitching title and /ui2.css
+# (see ui2.py). Done once at import; the page templates stay as they were.
+def category_and_descendants(group_id: int, groups) -> list[int]:
+    """The category's id and the ids of all categories below it."""
+    ids, frontier = [group_id], [group_id]
+    while frontier:
+        children = [g.id for g in groups if g.parent_id in frontier and g.id not in ids]
+        ids += children
+        frontier = children
+    return ids
+
+
+def _note(page: str) -> str:
+    """A page's own intro line (<p class="note">), shown beside its title."""
+    m = re.search(r'<p class="note">(.*?)</p>', page, re.S)
+    return m.group(1) if m else ""
+
+
+
+LIVE_PAGE = ui2.apply(LIVE_TEMPLATE, "dashboard")  # no glitch title on the dashboard, only on the other pages
+ALL_PAGE = ui2.apply(HTML_TEMPLATE, "", "ALL DEVICES", "デバイス",
+                     "Every device BlueWatch has heard. Search by address, vendor or name, or by a time range.")
+SETTINGS_PAGE = whatsnew.apply(ui2.apply(SETTINGS_TEMPLATE, "config"))
+ABOUT_PAGE = whatsnew.apply(ui2.apply(ABOUT_TEMPLATE, "config", "ABOUT", "アバウト"))
+# Radar: title left, intro in the middle, counts and controls in a box on the right.
+_RADAR_HEAD = re.search(r'\n    <div class="radar-head">.*?\n    </div>\n', RADAR_TEMPLATE, re.S).group(0)
+RADAR_PAGE = ui2.apply(RADAR_TEMPLATE.replace(_RADAR_HEAD, "\n"), "radar", "RADAR", "レーダー",
+                       "Everything on the air around you, placed by signal strength. Closer to the middle is louder.",
+                       tools='<div class="ui2-toolbox">' + _RADAR_HEAD.strip() + '</div>')
+# Crowd: title left, intro in the middle, bucket slider and 24 h / 7 days in a box on the right.
+_CROWD_CTRL = re.search(r'\n        <div class="controls">.*?\n        </div>\n', CROWD_TEMPLATE, re.S).group(0)
+CROWD_PAGE = ui2.apply(CROWD_TEMPLATE.replace(_CROWD_CTRL, "\n"), "crowd", "CROWD", "クラウド", _note(CROWD_TEMPLATE),
+                       tools='<div class="ui2-toolbox">' + _CROWD_CTRL.strip() + '</div>')
+# Mesh: title left, intro in the middle.
+MESH_PAGE = ui2.apply(MESH_TEMPLATE, "mesh", "MESH", "メッシュ", _note(MESH_TEMPLATE))   # no search box (2026-11-25)
+# Ears: what the extra ears hear (in the menu once an ear is set up).
+EARS_PAGE = ui2.apply(EARS_TEMPLATE, "ears", "EARS", "イヤー", _note(EARS_TEMPLATE))
+# RF log: title left, intro in the middle, count / Pause / Refresh in a box on the right.
+_RF_CTRL = re.search(r'\n        <div class="controls">.*?\n        </div>\n', RF_TEMPLATE, re.S).group(0)
+RF_PAGE = ui2.apply(RF_TEMPLATE.replace(_RF_CTRL, "\n"), "rf", "RF LOG", "アールエフ", _note(RF_TEMPLATE),
+                    tools='<div class="ui2-toolbox">' + _RF_CTRL.strip() + '</div>')
 
 logger = logging.getLogger(__name__)
 
@@ -68,26 +113,57 @@ def hash_password(password: str) -> str:
     return f"{salt}:{hash_obj.hexdigest()}"
 
 
-def _device_to_json(d, group=None) -> dict:
+def _group_path(group, lookup: dict) -> Optional[str]:
+    """ "Naboer › IoT" for a category under another one. A child named after
+    its parent ("IoT Naboer", "Home - Cellphones") drops the repeated word."""
+    if group is None:
+        return None
+    parts, g, seen = [], group, set()
+    while g is not None and g.id not in seen and len(parts) < 4:
+        seen.add(g.id)
+        parts.append(g.name)
+        g = lookup.get(g.parent_id) if g.parent_id else None
+    parts.reverse()
+    out = [parts[0]]
+    for parent, name in zip(parts, parts[1:]):
+        short = name
+        for sep in (" - ", " – ", " / ", ": ", " "):
+            if short.lower().startswith((parent + sep).lower()):
+                short = short[len(parent) + len(sep):]
+                break
+            if short.lower().endswith((sep + parent).lower()):
+                short = short[: -len(sep + parent)]
+                break
+        out.append(short.strip() or name)
+    return " › ".join(out)
+
+
+def _device_to_json(d, group=None, group_path=None) -> dict:
     """Same JSON shape api_devices() has always returned per device --
     factored out so the live-sighting SSE push (broadcast the instant a
     device is upserted, see WebServer.broadcast_sighting) and the
     polled /api/devices response can never drift apart."""
-    device_type = d.device_type or classify_device(
-        d.vendor,
-        d.friendly_name,
-        d.service_uuids,
-        d.device_class,
-        d.manufacturer_data,
-        appearance=d.appearance,
-        service_data=d.service_data,
-        mac=d.mac,
-    )
+    if d.device_type:
+        device_type, confidence = d.device_type, "manual"
+    else:
+        device_type, confidence, _ = classify_device_detail(
+            d.vendor,
+            d.friendly_name,
+            d.service_uuids,
+            d.device_class,
+            d.manufacturer_data,
+            appearance=d.appearance,
+            service_data=d.service_data,
+            mac=d.mac,
+        )
+    if getattr(d, "manual_confidence", None):
+        confidence = d.manual_confidence
     return {
         "mac": d.mac,
         "vendor": d.vendor,
         "friendly_name": d.friendly_name,
         "device_type": device_type,
+        "confidence": confidence,
         "type_icon": get_type_icon(device_type),
         "type_label": get_type_label(device_type),
         "ignored": d.ignored,
@@ -101,6 +177,7 @@ def _device_to_json(d, group=None) -> dict:
         "uuid_names": get_uuid_names(d.service_uuids),
         "group_id": d.group_id,
         "group_name": group.name if group else None,
+        "group_path": group_path or (group.name if group else None),
         "group_color": group.color if group else None,
         "notify_arrive": d.notify_arrive,
         "notify_arrive_expires_at": (d.notify_arrive_expires_at.isoformat()) if d.notify_arrive_expires_at else None,
@@ -178,10 +255,14 @@ class WebServer:
         self.app.router.add_get("/settings", self.settings_page)
         self.app.router.add_get("/about", self.about_page)
         self.app.router.add_get("/all", self.index)
+        self.app.router.add_get("/devices", self.index)  # 2.0 name for the All devices page
         self.app.router.add_get("/radar", self.radar_page)
         self.app.router.add_get("/rf", self.rf_page)
         self.app.router.add_get("/api/rf-log", self.api_rf_log)
         self.app.router.add_get("/api/rf-band", self.api_rf_band)
+        self.app.router.add_get("/api/rf-stations", self.api_rf_stations)
+        self.app.router.add_get("/api/rf-day", self.api_rf_day)
+        self.app.router.add_get("/api/rf-station", self.api_rf_station)
         self.app.router.add_get("/api/radar", self.api_radar)
         self.app.router.add_get("/api/display", self.api_display)
         self.app.router.add_get("/api/display/device", self.api_display_device)
@@ -209,7 +290,25 @@ class WebServer:
         self.app.router.add_delete("/api/scan-unit/batch", self.api_scan_batch_cancel)
         self.app.router.add_get("/api/device/{mac}/rssi", self.api_device_rssi)
         self.app.router.add_get("/api/device/{mac}/live-signal", self.api_device_live_signal)
+        self.app.router.add_get("/api/device/{mac}/live", self.api_device_live)
         self.app.router.add_get("/api/devices/priority", self.api_priority_devices)
+        self.app.router.add_get("/api/drone-alerts", self.api_drone_alerts)
+        self.app.router.add_get("/api/watch-names", self.api_get_watch_names)
+        self.app.router.add_post("/api/watch-names", self.api_set_watch_names)
+        self.app.router.add_get("/api/lora-feed", self.api_lora_feed)
+        self.app.router.add_get("/api/sdr", self.api_sdr)
+        self.app.router.add_get("/api/exclude", self.api_get_exclude)
+        self.app.router.add_get("/api/site/v1/summary", self.api_site_summary)
+        self.app.router.add_get("/api/sites", self.api_get_sites)
+        self.app.router.add_post("/api/sites", self.api_set_sites)
+        self.app.router.add_get("/api/perimeter", self.api_get_perimeter)
+        self.app.router.add_post("/api/perimeter", self.api_set_perimeter)
+        self.app.router.add_get("/api/tls", self.api_get_tls)
+        self.app.router.add_post("/api/tls", self.api_set_tls)
+        self.app.router.add_get("/api/tls/certificate.crt", self.api_tls_cert)
+        self.app.router.add_post("/api/exclude", self.api_set_exclude)
+        self.app.router.add_post("/api/sdr/roles", self.api_sdr_roles)
+        self.app.router.add_post("/api/sdr/serial", self.api_sdr_serial)
         self.app.router.add_post("/api/priority/alerts/dismiss-all", self.api_dismiss_all_alerts)
         self.app.router.add_post("/api/priority/alerts/{alert_id}/dismiss", self.api_dismiss_alert)
         self.app.router.add_get("/api/device/{mac}/dwell", self.api_device_dwell)
@@ -219,6 +318,7 @@ class WebServer:
         self.app.router.add_post("/api/device/{mac}/notes", self.api_set_device_notes)
         self.app.router.add_post("/api/device/{mac}/vendor", self.api_set_device_vendor)
         self.app.router.add_post("/api/device/{mac}/type", self.api_set_device_type)
+        self.app.router.add_post("/api/device/{mac}/confidence", self.api_set_device_confidence)
         self.app.router.add_get("/api/device-types", self.api_device_types)
         self.app.router.add_get("/api/name-groups", self.api_name_groups)
         self.app.router.add_get("/api/search", self.api_search)
@@ -256,7 +356,31 @@ class WebServer:
         self.app.router.add_post("/api/fastpair-settings", self.api_set_fastpair_settings)
         self.app.router.add_get("/api/wifi", self.api_wifi_status)
         self.app.router.add_get("/crowd", self.crowd_page)
+        self.app.router.add_get("/api/dayring", self.api_dayring)
+        self.app.router.add_get("/api/device/{mac}/day", self.api_device_day)
+        self.app.router.add_get("/ui2.css", self.ui2_css)
+        self.app.router.add_get("/ui2.js", self.ui2_js)
         self.app.router.add_get("/api/crowd", self.api_crowd)
+        self.app.router.add_get("/mesh", self.mesh_page)
+        self.app.router.add_get("/ears", self.ears_page)
+        self.app.router.add_get("/api/ears-report", self.api_ears_report)
+        self.app.router.add_get("/mesh2/feed.xml", self.mesh2_feed)
+        self.app.router.add_get("/api/mesh2", self.api_mesh2)
+        self.app.router.add_get("/api/mesh2/node", self.api_mesh2_node)
+        self.app.router.add_post("/api/mesh2/favorite", self.api_mesh2_favorite)
+        self.app.router.add_get("/api/mesh2/alerts", self.api_mesh2_alerts)
+        self.app.router.add_post("/api/mesh2/alerts", self.api_mesh2_alerts)
+        self.app.router.add_get("/api/mesh/messages", self.api_mesh_messages)
+        self.app.router.add_get("/api/mesh/day", self.api_mesh_day)
+        self.app.router.add_get("/api/mesh/radar", self.api_mesh_radar)
+        self.app.router.add_post("/api/mesh/radar-position", self.api_mesh_radar_position)
+        self.app.router.add_get("/api/mesh/nodes", self.api_mesh_nodes)
+        self.app.router.add_get("/api/mesh/settings", self.api_get_mesh_settings)
+        self.app.router.add_post("/api/mesh/settings", self.api_set_mesh_settings)
+        self.app.router.add_get("/api/mesh/config", self.api_get_mesh_config)
+        self.app.router.add_post("/api/mesh/config", self.api_set_mesh_config)
+        self.app.router.add_post("/api/mesh/send", self.api_mesh_send)
+        self.app.router.add_post("/api/mesh/advert", self.api_mesh_advert)
         self.app.router.add_get("/api/esp32-scanner-settings", self.api_get_esp32_scanner_settings)
         self.app.router.add_post("/api/esp32-scanner-settings", self.api_set_esp32_scanner_settings)
         self.app.router.add_get("/api/ears/v1/hello", self.api_ear_hello)
@@ -264,6 +388,7 @@ class WebServer:
         self.app.router.add_get("/api/ears", self.api_list_ears)
         self.app.router.add_post("/api/ears", self.api_create_ear)
         self.app.router.add_put("/api/ears/{ear_id}", self.api_update_ear)
+        self.app.router.add_post("/api/ears-local", self.api_ears_local)
         self.app.router.add_delete("/api/ears/{ear_id}", self.api_delete_ear)
         self.app.router.add_get("/api/device/{mac}/ears", self.api_device_ears)
         self.app.router.add_get("/api/rtl433-settings", self.api_get_rtl433_settings)
@@ -303,6 +428,8 @@ class WebServer:
         """Default-deny: every route requires a valid session unless listed in PUBLIC_PATHS."""
         if request.path in PUBLIC_PATHS:
             return await handler(request)
+        if request.path.startswith("/api/site/v1/"):
+            return await handler(request)  # sites authenticate with their own site token
         if request.path.startswith(EARS_PUBLIC_PREFIX):
             # Remote ears authenticate with their own bearer token (checked
             # in the handler), never with a dashboard session.
@@ -315,7 +442,7 @@ class WebServer:
 
     async def index(self, request: web.Request) -> web.Response:
         """Serve the main dashboard."""
-        return web.Response(text=HTML_TEMPLATE, content_type="text/html")
+        return web.Response(text=ALL_PAGE, content_type="text/html")
 
     async def login_page(self, request: web.Request) -> web.Response:
         """Serve the login page."""
@@ -328,16 +455,16 @@ class WebServer:
 
     async def settings_page(self, request: web.Request) -> web.Response:
         """Serve the settings page."""
-        return web.Response(text=SETTINGS_TEMPLATE, content_type="text/html")
+        return web.Response(text=SETTINGS_PAGE, content_type="text/html")
 
     async def live_page(self, request: web.Request) -> web.Response:
         """Serve the "nearby now" live view (devices seen within the last
         minute), separate from the main triage dashboard."""
-        return web.Response(text=LIVE_TEMPLATE, content_type="text/html")
+        return web.Response(text=LIVE_PAGE, content_type="text/html")
 
     async def about_page(self, request: web.Request) -> web.Response:
         """Serve the about page."""
-        return web.Response(text=ABOUT_TEMPLATE, content_type="text/html")
+        return web.Response(text=ABOUT_PAGE, content_type="text/html")
 
     async def api_live_events(self, request: web.Request) -> web.StreamResponse:
         """Server-Sent Events stream: pushes a device's JSON the instant
@@ -411,9 +538,9 @@ class WebServer:
         groups = await db.get_groups()
         group_lookup = {g.id: g for g in groups}
 
-        # A category filter includes the category's own id plus its direct
-        # subcategories -- clicking a top-level category like "Home" should
-        # also surface devices filed under a subcategory such as "IoT".
+        # A category filter includes the category itself and every category
+        # below it, at any depth: "Home" lists Home, Home / IoT and anything
+        # under those; "Home / IoT" lists only IoT and what is under it.
         group_ids = None
         show_all = False
         raw_group_id = request.query.get("group_id")
@@ -422,9 +549,7 @@ class WebServer:
         elif raw_group_id:
             try:
                 target_group_id = int(raw_group_id)
-                group_ids = [target_group_id] + [
-                    g.id for g in groups if g.parent_id == target_group_id
-                ]
+                group_ids = category_and_descendants(target_group_id, groups)
             except ValueError:
                 pass
 
@@ -496,7 +621,8 @@ class WebServer:
             )
 
         device_list = [
-            _device_to_json(d, group_lookup.get(d.group_id) if d.group_id else None)
+            _device_to_json(d, group_lookup.get(d.group_id) if d.group_id else None,
+                            _group_path(group_lookup.get(d.group_id), group_lookup) if d.group_id else None)
             for d in devices
         ]
 
@@ -755,7 +881,13 @@ class WebServer:
         daily = await db.get_daily_distribution(mac, 30)
         sightings = await db.get_sightings(mac, 30)
         daily_timeline = await db.get_daily_sightings(mac, 30)
-        device_type = device.device_type or classify_device(device.vendor, device.friendly_name, device.service_uuids, device.device_class, device.manufacturer_data, appearance=device.appearance, service_data=device.service_data, mac=device.mac)
+        auto_type, confidence, confidence_reason = classify_device_detail(device.vendor, device.friendly_name, device.service_uuids, device.device_class, device.manufacturer_data, appearance=device.appearance, service_data=device.service_data, mac=device.mac)
+        device_type = device.device_type or auto_type
+        auto_confidence = "manual" if device.device_type else confidence
+        if device.device_type:
+            confidence, confidence_reason = "manual", "type set by hand"
+        if device.manual_confidence:
+            confidence, confidence_reason = device.manual_confidence, "set by hand"
 
         # Calculate pattern summary
         pattern = self._analyze_pattern(hourly, daily, len(sightings))
@@ -774,6 +906,10 @@ class WebServer:
                 "vendor": device.vendor,
                 "friendly_name": device.friendly_name,
                 "device_type": device_type,
+                "confidence": confidence,
+                "confidence_reason": confidence_reason,
+                "confidence_manual": bool(device.manual_confidence),
+                "auto_confidence": auto_confidence,
                 "ignored": device.ignored,
                 "watched": device.watched,
                 "first_seen": (device.first_seen.isoformat()) if device.first_seen else None,
@@ -803,6 +939,7 @@ class WebServer:
                 "adv_state": device.adv_state,
                 "adv_state_at": (device.adv_state_at.isoformat()) if device.adv_state_at else None,
                 "surveillance": surveillance_evidence(device.mac, device.friendly_name, device.manufacturer_data, device.service_uuids, device.service_data),
+                "address_run": await db.get_address_run(device.mac),
             },
             "type_label": get_type_label(device_type),
             "uuid_names": get_uuid_names(device.service_uuids),
@@ -1194,6 +1331,27 @@ class WebServer:
         rssi_history = await db.get_rssi_history(mac, days)
         return json_response({"mac": mac, "rssi_history": rssi_history})
 
+    async def api_device_live(self, request: web.Request) -> web.Response:
+        """Every advertisement/frame heard from this device in the last 60 s,
+        per radio path, while Device Details is open (livesignal.py). The
+        first call starts recording, so the panel fills from then on."""
+        mac = request.match_info["mac"].upper()
+        livesignal.LIVE.watch(mac)
+        snap = livesignal.LIVE.snapshot(mac)
+        names = None
+        for p in snap["paths"]:
+            if p["path"].startswith("ear:"):
+                if names is None:
+                    names = {row["id"]: row["name"] for row in await db.list_ears()}
+                _, ear_id, listener = p["path"].split(":", 2)
+                ear = names.get(int(ear_id), "ear") if ear_id.isdigit() else "ear"
+                p["label"] = listener if listener and listener != ear else ear
+                p["ear"] = ear
+            else:
+                p["label"] = {"ble": "This unit (Bluetooth)", "wifi": "This unit (Wi-Fi ears)",
+                              "rf": "This unit (RTL-SDR)"}.get(p["path"], p["path"])
+        return json_response(snap)
+
     async def api_device_live_signal(self, request: web.Request) -> web.Response:
         """Live signal-strength snapshot for the Device Details modal --
         polled every few seconds while the modal is open (see
@@ -1299,6 +1457,252 @@ class WebServer:
 
         return json_response({"devices": device_list})
 
+    async def api_drone_alerts(self, request: web.Request) -> web.Response:
+        """Open (not dismissed) drone alerts with what each drone says about
+        itself, for the dashboard's drone warning pop-up."""
+        now = datetime.now()
+        out = []
+        for a in await db.get_open_drone_alerts():
+            try:
+                present = (now - datetime.fromisoformat(a["last_seen"])).total_seconds() <= 60
+            except (TypeError, ValueError):
+                present = False
+            out.append({
+                "alert_id": a["id"], "mac": a["mac"],
+                "name": a["friendly_name"] or a["vendor"] or "Drone",
+                "vendor": a["vendor"], "radio": a["bt_type"], "rssi": a["rssi"],
+                "first_seen": a["first_seen"], "last_seen": a["last_seen"], "present": present,
+                "state": a["state"],
+            })
+        if request.path == "/api/drone-alerts":
+            # Drones at other sites (sites.py), tagged with the site's name.
+            from .. import sites
+            for sid, st in sites.STATUS.items():
+                for d in ((st.get("summary") or {}).get("drones") or [])[:10]:
+                    if isinstance(d, dict):
+                        out.append({**d, "alert_id": f"site:{sid}:{d.get('alert_id')}", "site": st.get("name"),
+                                    "name": f"[{st.get('name')}] {d.get('name') or 'Drone'}"})
+        return json_response({"drones": out})
+
+    async def api_get_watch_names(self, request: web.Request) -> web.Response:
+        """The names to watch for, each with the devices that matched it in
+        the last 7 days (newest first, at most 5 per name)."""
+        from ..watchnames import compile_names, match
+        settings = await db.get_settings()
+        names = compile_names(settings.watch_names)
+        hits: dict[str, list] = {line: [] for line, _ in names}
+        if names:
+            for d in await db.get_recent_named_devices(7):
+                line = match(d["friendly_name"], names)
+                if line and len(hits[line]) < 5:
+                    hits[line].append({"mac": d["mac"], "name": d["friendly_name"],
+                                       "radio": d["bt_type"], "last_seen": d["last_seen"]})
+        return json_response({"text": settings.watch_names or "",
+                              "names": [{"line": line, "hits": hits[line]} for line, _ in names]})
+
+    async def api_set_watch_names(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        text = "\n".join(x.strip() for x in str(data.get("names") or "").splitlines() if x.strip())[:1000]
+        await db.set_setting("watch_names", text)
+        return await self.api_get_watch_names(request)
+
+    async def api_lora_feed(self, request: web.Request) -> web.Response:
+        """Latest public mesh messages and LoRaWAN operators, for the
+        dashboard's LoRa mini chat."""
+        rows = await db.get_mesh_messages(None, None, None, 25)
+        operators = await db.get_lorawan_operators(15)
+        return json_response({"messages": rows, "lorawan": operators, "status": dict(meshlog.STATUS)})
+
+    async def api_get_tls(self, request: web.Request) -> web.Response:
+        from .. import tls
+        mode = await db.get_raw_setting("https_mode") or "off"
+        port = int(await db.get_raw_setting("https_port") or tls.DEFAULT_PORT)
+        return json_response({"mode": mode, "port": port, "running": getattr(self, "_tls_site", None) is not None,
+                              "certificate": tls.describe(mode), "secure": request.secure})
+
+    async def api_set_tls(self, request: web.Request) -> web.Response:
+        from .. import tls
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        mode = data.get("mode")
+        if mode not in ("off", "self-signed", "own"):
+            return json_response({"error": "Choose off, self-signed or own"}, status=400)
+        try:
+            port = int(data.get("port") or tls.DEFAULT_PORT)
+            if not 1 <= port <= 65535 or port == self.port:
+                raise ValueError
+        except (TypeError, ValueError):
+            return json_response({"error": "The HTTPS port must be 1-65535 and differ from the HTTP port"}, status=400)
+        try:
+            if mode == "own" and data.get("cert") and data.get("key"):
+                await asyncio.to_thread(tls.save_own, str(data["cert"]), str(data["key"]))
+            if mode == "self-signed" and data.get("renew"):
+                await asyncio.to_thread(tls.make_self_signed)
+        except ValueError as e:
+            return json_response({"error": str(e)}, status=400)
+        # Try first, save only what worked: a failed change keeps the HTTPS
+        # site that was running and the settings it runs with.
+        err = await self.apply_tls(mode, port)
+        if err:
+            return json_response({"error": err}, status=400)
+        await db.set_setting("https_mode", mode)
+        await db.set_setting("https_port", str(port))
+        return await self.api_get_tls(request)
+
+    async def api_tls_cert(self, request: web.Request) -> web.Response:
+        """The self-signed certificate, to install as trusted on a phone or PC."""
+        from .. import tls
+        if not tls.SELF_CERT.exists():
+            return json_response({"error": "No self-signed certificate"}, status=404)
+        return web.Response(body=tls.SELF_CERT.read_bytes(), content_type="application/x-x509-ca-cert",
+                            headers={"Content-Disposition": 'attachment; filename="bluewatch.crt"'})
+
+    async def api_get_perimeter(self, request: web.Request) -> web.Response:
+        from .. import perimeter
+        w = perimeter.WATCH
+        return json_response({"main_zone": await db.get_raw_setting("perimeter_main_zone") or "House",
+                              "quiet": await db.get_raw_setting("perimeter_quiet") or "auto", "quiet_now": w.quiet,
+                              "active": w.active,
+                              "zones": list(w.snapshot().values()),
+                              "ears": [{"id": k, "zone": z, "ring": r} for k, (z, r) in w.zones.items()]})
+
+    async def api_set_perimeter(self, request: web.Request) -> web.Response:
+        from .. import perimeter
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        main = " ".join(str(data.get("main_zone") or "House").split())[:30] or "House"
+        quiet = str(data.get("quiet") or "auto").strip().lower()
+        if quiet == "auto":
+            resolved = perimeter.learn_quiet(await db.get_hourly_profile())
+        else:
+            hours = perimeter.parse_quiet(quiet)
+            if hours is None:
+                return json_response({"error": "Quiet hours: pick a start and an end hour that differ."}, status=400)
+            quiet = resolved = f"{hours[0]:02d}-{hours[1]:02d}"
+        await db.set_setting("perimeter_main_zone", main)
+        await db.set_setting("perimeter_quiet", quiet)
+        perimeter.WATCH.set_zones(await db.list_ears(), main, resolved)
+        return await self.api_get_perimeter(request)
+
+    async def api_site_summary(self, request: web.Request) -> web.Response:
+        """This BlueWatch as a site: counts, open alerts and drones, for the
+        main BlueWatch (site token required)."""
+        from .. import sites, __version__
+        if not sites.token_ok(request.headers.get("Authorization"), await db.get_raw_setting("site_token_hash")):
+            return json_response({"error": "Unauthorized"}, status=401)
+        stats = await db.get_global_stats(include_ignored=True)
+        alerts = await db.get_open_type_alerts(20)
+        drones = (await self.api_drone_alerts(request)).text
+        return json_response({
+            "name": await db.get_raw_setting("site_name") or "BlueWatch", "version": __version__,
+            "total_devices": stats["total_devices"], "active_today": stats["active_today"],
+            "alerts": [{"type": a["type"], "name": a["friendly_name"] or a["vendor"] or a["mac"], "mac": a["mac"],
+                        "last_seen": a["last_seen"]} for a in alerts],
+            "drones": json.loads(drones).get("drones", []),
+        })
+
+    async def api_get_sites(self, request: web.Request) -> web.Response:
+        from .. import sites
+        listed = sites.load_sites(await db.get_raw_setting("sites"))
+        return json_response({
+            "site_name": await db.get_raw_setting("site_name") or "",
+            "token_set": bool(await db.get_raw_setting("site_token_hash")),
+            "sites": [{**{k: v for k, v in s.items() if k != "token"}, **{k: v for k, v in sites.STATUS.get(s["id"], {}).items()
+                       if k in ("state", "error", "summary", "checked", "last_ok")}} for s in listed],
+        })
+
+    async def api_set_sites(self, request: web.Request) -> web.Response:
+        """Config > Sites: this site's name, a new site token (shown once),
+        and the list of other sites to poll."""
+        from .. import sites
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        out = {}
+        if isinstance(data.get("site_name"), str):
+            await db.set_setting("site_name", " ".join(data["site_name"].split())[:40])
+        if data.get("new_token"):
+            token = sites.new_token()
+            await db.set_setting("site_token_hash", sites.token_hash(token))
+            out["token"] = token
+        if isinstance(data.get("sites"), list):
+            old = {s["id"]: s for s in sites.load_sites(await db.get_raw_setting("sites"))}
+            new = []
+            for s in data["sites"][:20]:
+                if not isinstance(s, dict) or not str(s.get("url") or "").startswith(("http://", "https://")):
+                    continue
+                sid = str(s.get("id") or secrets.token_hex(4))
+                token = str(s.get("token") or "") or old.get(sid, {}).get("token", "")
+                fp = str(s.get("fingerprint") or old.get(sid, {}).get("fingerprint", ""))[:100]
+                new.append({"id": sid, "name": str(s.get("name") or "")[:40], "url": str(s["url"]).rstrip("/")[:200],
+                            "token": token, "fingerprint": fp})
+            await db.set_setting("sites", json.dumps(new))
+        res = json.loads((await self.api_get_sites(request)).text)
+        res.update(out)
+        return json_response(res)
+
+    async def api_get_exclude(self, request: web.Request) -> web.Response:
+        return json_response({"text": await db.get_raw_setting("exclude_list") or ""})
+
+    async def api_set_exclude(self, request: web.Request) -> web.Response:
+        """Never store these addresses or address blocks. With purge, the
+        ones already stored are removed too."""
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        text = "\n".join(x.strip() for x in str(data.get("text") or "").splitlines() if x.strip())[:20000]
+        await db.set_setting("exclude_list", text)
+        db.EXCLUDE.load(text)
+        removed = await db.delete_excluded_devices() if data.get("purge") else 0
+        return json_response({"ok": True, "full": len(db.EXCLUDE.full), "blocks": len(db.EXCLUDE.prefixes), "removed": removed})
+
+    async def api_sdr(self, request: web.Request) -> web.Response:
+        """Plugged-in SDRs and the job each one has."""
+        from .. import sdr
+        devices = [dict(v) for v in sdr.STATUS.values()]
+        return json_response({"devices": devices,
+                              "roles": [{"role": r, "label": sdr.ROLE_LABELS[r]} for r in sdr.ROLES]})
+
+    async def api_sdr_roles(self, request: web.Request) -> web.Response:
+        from .. import sdr
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        roles = sdr.load_roles(await db.get_raw_setting("sdr_roles"))
+        for key, role in (data or {}).items():
+            if isinstance(key, str) and role in sdr.ROLES and len(key) < 80:
+                roles[key] = role
+        await db.set_setting("sdr_roles", json.dumps(roles))
+        for key, role in roles.items():
+            if key in sdr.STATUS:
+                sdr.STATUS[key]["role"] = role
+        return json_response({"ok": True, "roles": roles, "note": "Applied within 30 seconds."})
+
+    async def api_sdr_serial(self, request: web.Request) -> web.Response:
+        """Give an RTL-SDR that shares its serial with another one a serial of
+        its own (rtl_eeprom), so their jobs can never swap."""
+        from .. import sdr
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        devices = sdr.discover()
+        dev = next((d for d in devices if d.key == data.get("key")), None)
+        if dev is None:
+            return json_response({"error": "That radio is not plugged in any more."}, status=404)
+        ok, message = await sdr.write_serial(dev, sdr.free_serial(devices))
+        return json_response({"ok": ok, "message": message}, status=200 if ok else 500)
+
     async def api_dismiss_alert(self, request: web.Request) -> web.Response:
         try:
             alert_id = int(request.match_info["alert_id"])
@@ -1398,6 +1802,20 @@ class WebServer:
                 return json_response({"error": "Unknown device type"}, status=400)
             await db.set_device_type(mac, device_type)
             return json_response({"mac": mac, "device_type": device_type})
+        except Exception as e:
+            return json_response({"error": str(e)}, status=400)
+
+    async def api_set_device_confidence(self, request: web.Request) -> web.Response:
+        """Set a device's confidence by hand. Body: {"confidence": "high" |
+        "medium" | "low" | null}; null goes back to the automatic grade."""
+        mac = request.match_info["mac"]
+        if not await db.get_device(mac):
+            return json_response({"error": "Device not found"}, status=404)
+        try:
+            data = await request.json()
+            value = data.get("confidence") or None
+            await db.set_device_confidence(mac, value)
+            return json_response({"mac": mac, "confidence": value})
         except Exception as e:
             return json_response({"error": str(e)}, status=400)
 
@@ -1581,10 +1999,281 @@ class WebServer:
 
     async def radar_page(self, request: web.Request) -> web.Response:
         """Serve the radar view."""
-        return web.Response(text=RADAR_TEMPLATE, content_type="text/html")
+        return web.Response(text=RADAR_PAGE, content_type="text/html")
+
+    async def ui2_css(self, request: web.Request) -> web.Response:
+        return web.Response(text=ui2.UI2_CSS, content_type="text/css", headers={"Cache-Control": "no-cache"})
+
+    async def ui2_js(self, request: web.Request) -> web.Response:
+        return web.Response(text=ui2.UI2_JS, content_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+    async def mesh_page(self, request: web.Request) -> web.Response:
+        return web.Response(text=MESH_PAGE, content_type="text/html")
+
+    async def ears_page(self, request: web.Request) -> web.Response:
+        return web.Response(text=EARS_PAGE, content_type="text/html")
+
+    async def api_ears_report(self, request: web.Request) -> web.Response:
+        from .. import earsreport
+        try:
+            hours = min(max(int(request.query.get("hours", 24)), 1), 24 * 30)
+        except ValueError:
+            hours = 24
+        since = (datetime.now() - timedelta(hours=hours)).isoformat(timespec="seconds")
+        hide_apple = request.query.get("hide_apple") == "1"
+        ear_rows = await db.list_ears()
+        report = earsreport.build(await db.get_ears_report(since, hide_apple), ear_rows,
+                                  await self._local_rssi_offset(), hide_apple=hide_apple)
+        for e in report["ears"]:
+            e["wifi_rssi"] = ears.HUB.ear_status(e["id"]).get("wifi_rssi")
+        report["hours"] = hours
+        return json_response(report)
+
+    async def _mesh_here(self):
+        from .. import meshradar
+        set_pos = meshradar.parse_position(await db.get_raw_setting("mesh_radar_position"))
+        if set_pos:
+            return (set_pos[0], set_pos[1], "set on the Mesh page")
+        return meshlog.MANAGER.own_position() if meshlog.MANAGER is not None else None
+
+    async def _mesh_favorites(self) -> set:
+        try:
+            value = json.loads(await db.get_raw_setting("mesh_favorites") or "[]")
+            return {str(x) for x in value if isinstance(x, str)} if isinstance(value, list) else set()
+        except ValueError:
+            return set()
+
+    async def api_mesh2(self, request: web.Request) -> web.Response:
+        """Mesh 2: nodes, links, routes, hops, solar nodes and stats."""
+        from .. import meshmap, meshnodes
+        rows = meshnodes.BOOK.rows()
+        out = meshmap.build(await self._mesh_here(), rows, await db.get_mesh_links(),
+                            await db.get_mesh_messages(meshlog.NETWORK_MESHCORE, None, None, 120),
+                            await db.get_mesh_telemetry(datetime.now() - timedelta(days=7)),
+                            await self._mesh_favorites(),
+                            positions=await db.get_mesh_positions(datetime.now() - timedelta(days=7)))
+        out["own_name"] = await self._mesh_own_name()
+        out["alerts"] = {k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back")}
+        return json_response(out)
+
+    async def api_mesh2_node(self, request: web.Request) -> web.Response:
+        """One node's telemetry over 7 days and when it is heard (?network=&node=)."""
+        from .. import meshmap
+        network, node = request.query.get("network", ""), request.query.get("node", "")
+        if network not in (meshlog.NETWORK_MESHTASTIC, meshlog.NETWORK_MESHCORE) or not node or len(node) > 80:
+            raise web.HTTPBadRequest(text="network and node expected")
+        rows = await db.get_mesh_telemetry(datetime.now() - timedelta(days=7))
+        hours = await db.get_mesh_hours(datetime.now() - timedelta(days=7), network, node)
+        return json_response({"history": meshmap.node_history(rows, network, node), "hours": meshmap.node_hours(hours)})
+
+    async def api_mesh2_favorite(self, request: web.Request) -> web.Response:
+        """Star or unstar a node: {"key": "network|node", "on": true}."""
+        try:
+            body = await request.json()
+        except Exception:
+            raise web.HTTPBadRequest(text="JSON body expected")
+        key = str(body.get("key") or "")
+        if "|" not in key or len(key) > 100:
+            raise web.HTTPBadRequest(text="key expected")
+        favs = await self._mesh_favorites()
+        (favs.add if body.get("on") else favs.discard)(key)
+        await db.set_setting("mesh_favorites", json.dumps(sorted(favs)[:500]))
+        return json_response({"ok": True, "favorites": sorted(favs)})
+
+    async def api_mesh2_alerts(self, request: web.Request) -> web.Response:
+        """Mesh node alerts (ntfy): {"new": bool, "back": bool}."""
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except Exception:
+                raise web.HTTPBadRequest(text="JSON body expected")
+            for k in ("new", "back"):
+                if k in body:
+                    await db.set_setting(f"mesh_alert_{k}", "1" if body[k] else "0")
+        return json_response({k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back")})
+
+    async def mesh2_feed(self, request: web.Request) -> web.Response:
+        """RSS 2.0: new mesh nodes and public messages (needs a login, like
+        every page)."""
+        from email.utils import format_datetime
+        from xml.sax.saxutils import escape
+        from .. import meshmap, meshnodes
+        items = meshmap.feed(meshnodes.BOOK.rows(), await db.get_mesh_messages(None, None, None, 50))
+        def rfc822(ts):
+            try:
+                return format_datetime(datetime.fromisoformat(str(ts)).astimezone())
+            except (TypeError, ValueError):
+                return ""
+        base = f"{request.scheme}://{request.host}"
+        body = "".join(
+            f"<item><title>{escape(i['title'])}</title><description>{escape(i['text'])}</description>"
+            f"<link>{escape(base)}/mesh</link><guid isPermaLink=\"false\">{escape(i['guid'])}</guid>"
+            f"<pubDate>{rfc822(i['ts'])}</pubDate></item>" for i in items)
+        xml = ('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>BlueWatch mesh</title>'
+               f"<link>{escape(base)}/mesh</link><description>New mesh nodes and public channel messages</description>"
+               f"{body}</channel></rss>")
+        return web.Response(text=xml, content_type="application/rss+xml")
+
+    async def api_mesh_messages(self, request: web.Request) -> web.Response:
+        """Mesh log rows, newest first (?network=meshtastic|meshcore, ?q=text,
+        ?before=<id> for the next page), plus 24 h counts and link status."""
+        network = request.query.get("network") or None
+        if network not in (None, meshlog.NETWORK_MESHTASTIC, meshlog.NETWORK_MESHCORE):
+            network = None
+        try:
+            before = int(request.query.get("before", "0")) or None
+        except ValueError:
+            before = None
+        query = (request.query.get("q") or "").strip()[:100] or None
+        rows = await db.get_mesh_messages(network, query, before, 200)
+        counts = await db.get_mesh_counts(datetime.now() - timedelta(hours=24))
+        return json_response({"messages": rows, "counts": counts, "status": dict(meshlog.STATUS)})
+
+    async def api_mesh_nodes(self, request: web.Request) -> web.Response:
+        """Mesh nodes heard by a LoRa sniffer (meshnodes.py), newest first
+        (?network=meshtastic|meshcore)."""
+        from .. import meshnodes
+        network = request.query.get("network") or None
+        if network not in (None, meshlog.NETWORK_MESHTASTIC, meshlog.NETWORK_MESHCORE):
+            network = None
+        rows = meshnodes.BOOK.rows(network)
+        return json_response({"nodes": rows[:2000], "total": len(rows)})
+
+    async def api_get_mesh_settings(self, request: web.Request) -> web.Response:
+        return json_response(await db.get_mesh_settings())
+
+    async def api_set_mesh_settings(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            sniffers = data.get("sniffers") or []
+            if isinstance(sniffers, str):
+                sniffers = sniffers.splitlines()
+            hashtags = data.get("hashtags") or []
+            if isinstance(hashtags, str):
+                hashtags = hashtags.replace(",", " ").split()
+            for value in [str(data.get("meshtastic") or ""), str(data.get("meshcore") or "")] + [str(x) for x in sniffers]:
+                value = value.strip()
+                if value and meshlog.parse_target(value, 1) is None:
+                    return json_response({"error": f"Not a serial port or tcp:host[:port]: {value}"}, status=400)
+            await db.set_mesh_settings(str(data.get("meshtastic") or ""), str(data.get("meshcore") or ""),
+                                       int(data.get("keep_days", db.MESH_KEEP_DAYS_DEFAULT)),
+                                       sniffers, hashtags)
+            return json_response({"status": "ok"})
+        except (ValueError, TypeError) as e:
+            return json_response({"error": str(e)}, status=400)
+
+    async def api_get_mesh_config(self, request: web.Request) -> web.Response:
+        from .. import meshtx
+        cfg = await db.get_mesh_config()
+        radios = {k: vars(v) for k, v in meshtx.radio_settings(cfg).items()}
+        out = {k: v for k, v in cfg.items() if k != "tx_key"}
+        out["tx_key_set"] = bool(cfg.get("tx_key"))
+        out["node_id_text"] = f"!{int(cfg['node_id']):08x}"
+        return json_response({"config": out, "radios": radios,
+                              "regions": [{"id": k, "label": v} for k, v in (("EU", "Europe (868 MHz)"), ("US", "USA / Canada (915 MHz)"),
+                                                                              ("ANZ", "Australia / New Zealand"), ("OTHER", "Rest of the world: own frequencies"))],
+                              "presets": list(meshtx.MESHTASTIC_PRESETS)})
+
+    async def api_set_mesh_config(self, request: web.Request) -> web.Response:
+        from .. import meshtx
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        cfg = await db.get_mesh_config()
+        if data.get("region") in meshtx.REGIONS:
+            cfg["region"] = data["region"]
+        if data.get("meshtastic_preset") in meshtx.MESHTASTIC_PRESETS:
+            cfg["meshtastic_preset"] = data["meshtastic_preset"]
+        for key, n in (("node_name", 30), ("short_name", 4), ("meshtastic_channel", 11)):
+            if isinstance(data.get(key), str) and data[key].strip():
+                cfg[key] = data[key].strip()[:n]
+        if isinstance(data.get("tx_key"), str):
+            cfg["tx_key"] = data["tx_key"].strip()[:40]
+        for net in ("meshtastic", "meshcore"):
+            c = data.get(f"custom_{net}")
+            if isinstance(c, dict):
+                try:
+                    cfg[f"custom_{net}"] = {"freq": float(c["freq"]), "bw": float(c["bw"]), "sf": int(c["sf"]), "cr": int(c["cr"])}
+                except (KeyError, TypeError, ValueError):
+                    return json_response({"error": f"Fill in frequency, bandwidth, SF and CR for {net}"}, status=400)
+        await db.set_mesh_config(cfg)
+        # The MeshCore node takes the same name (a setting on the node; the
+        # mesh hears it with the node's next advert).
+        node = meshlog.MANAGER.meshcore_node() if meshlog.MANAGER is not None else None
+        if node is not None and cfg.get("node_name") and node.node_name != cfg["node_name"]:
+            try:
+                await node.set_name(cfg["node_name"])
+                meshlog.MANAGER.refresh_status(meshlog.NETWORK_MESHCORE)
+            except Exception as e:
+                logger.warning(f"Mesh: could not rename the MeshCore node: {e}")
+        return await self.api_get_mesh_config(request)
+
+    async def api_mesh_advert(self, request: web.Request) -> web.Response:
+        """One advert from the operator's MeshCore node (its name and key),
+        under the same airtime budget as replies."""
+        from .. import meshtx
+        node = meshlog.MANAGER.meshcore_node() if meshlog.MANAGER is not None else None
+        if node is None:
+            return json_response({"error": "No MeshCore node connected"}, status=503)
+        cfg = await db.get_mesh_config()
+        radio = meshtx.radio_settings(cfg).get(meshlog.NETWORK_MESHCORE)
+        ms = meshtx.airtime_ms(140, radio) if radio else 1000
+        if not hasattr(self, "_tx_budget"):
+            self._tx_budget = meshtx.TxBudget(10.0)
+        why = self._tx_budget.check(ms)
+        if why:
+            return json_response({"error": why}, status=429)
+        try:
+            via = await node.advert(flood=True)
+        except Exception as e:
+            return json_response({"error": str(e)}, status=502)
+        self._tx_budget.spend(ms)
+        return json_response({"ok": True, "via": via, "name": node.node_name})
+
+    async def api_mesh_send(self, request: web.Request) -> web.Response:
+        """The only transmit in BlueWatch: a short reply on a public mesh
+        channel (meshtx.py), through the operator's LoRa board or node."""
+        from .. import meshtx
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "Invalid JSON"}, status=400)
+        network = data.get("network")
+        text = " ".join(str(data.get("text") or "").split())
+        channel = str(data.get("channel") or "").strip()[:30]
+        if network not in (meshlog.NETWORK_MESHTASTIC, meshlog.NETWORK_MESHCORE) or not text:
+            return json_response({"error": "Choose Meshtastic or MeshCore and write a message"}, status=400)
+        if len(text.encode("utf-8")) > meshtx.MAX_TEXT[network]:
+            return json_response({"error": f"At most {meshtx.MAX_TEXT[network]} bytes"}, status=400)
+        if meshlog.MANAGER is None:
+            return json_response({"error": "The mesh log is not running"}, status=503)
+        cfg = await db.get_mesh_config()
+        radio = meshtx.radio_settings(cfg).get(network)
+        ms = meshtx.airtime_ms(len(text) + 40, radio) if radio else 1000
+        if not hasattr(self, "_tx_budget"):
+            self._tx_budget = meshtx.TxBudget(10.0)
+        why = self._tx_budget.check(ms)
+        if why:
+            return json_response({"error": why}, status=429)
+        try:
+            via = await meshlog.MANAGER.send(network, channel, text, cfg)
+        except Exception as e:
+            return json_response({"error": str(e)}, status=502)
+        self._tx_budget.spend(ms)
+        try:
+            node_name = (cfg.get("node_name") or "BlueWatch").strip()[:30]
+            sent = meshlog.MeshMessage(
+                network=network, channel=channel or ("LongFast" if network == meshlog.NETWORK_MESHTASTIC else "Public"),
+                channel_idx=-1, text=text, sender_id=f"!{int(cfg['node_id']):08x}" if network == meshlog.NETWORK_MESHTASTIC else None,
+                sender_name=node_name + " (sent)")
+            meshlog.MANAGER.note_sent(sent, await db.add_mesh_message(sent), node_name)
+        except Exception as e:
+            logger.debug(f"Could not log the sent message: {e}")
+        return json_response({"ok": True, "via": via})
 
     async def crowd_page(self, request: web.Request) -> web.Response:
-        return web.Response(text=CROWD_TEMPLATE, content_type="text/html")
+        return web.Response(text=CROWD_PAGE, content_type="text/html")
 
     async def api_crowd(self, request: web.Request) -> web.Response:
         """Crowd page data for one bucket length (?minutes=1|5|10): the last
@@ -1650,7 +2339,7 @@ class WebServer:
 
     async def rf_page(self, request: web.Request) -> web.Response:
         """Serve the temporary /rf raw sub-GHz firehose view."""
-        return web.Response(text=RF_TEMPLATE, content_type="text/html")
+        return web.Response(text=RF_PAGE, content_type="text/html")
 
     async def api_rf_band(self, request: web.Request) -> web.Response:
         """Band monitor for the /rf page: noise floor, normal level and
@@ -1662,6 +2351,78 @@ class WebServer:
         except Exception:
             pass  # keep the in-memory list
         return json_response(snap)
+
+    async def api_mesh_radar(self, request: web.Request) -> web.Response:
+        """Nodes with a position, by distance and bearing from here."""
+        from .. import meshnodes, meshradar
+        set_pos = meshradar.parse_position(await db.get_raw_setting("mesh_radar_position"))
+        here = (set_pos[0], set_pos[1], "set on this page") if set_pos else (
+            meshlog.MANAGER.own_position() if meshlog.MANAGER is not None else None)
+        out = meshradar.radar(here, meshnodes.BOOK.rows())
+        out["position_text"] = f"{set_pos[0]}, {set_pos[1]}" if set_pos else ""
+        out["own_name"] = await self._mesh_own_name()
+        return json_response(out)
+
+    async def _mesh_own_name(self) -> Optional[str]:
+        node = meshlog.MANAGER.meshcore_node() if meshlog.MANAGER is not None else None
+        if node is not None and node.node_name:
+            return node.node_name
+        try:
+            return (await db.get_mesh_config()).get("node_name") or None
+        except Exception:
+            return None
+
+    async def api_mesh_radar_position(self, request: web.Request) -> web.Response:
+        """Set (or clear, with an empty text) the radar's own position."""
+        from .. import meshradar
+        try:
+            body = await request.json()
+        except Exception:
+            raise web.HTTPBadRequest(text="JSON body expected")
+        text = str(body.get("position") or "").strip()
+        if text and meshradar.parse_position(text) is None:
+            return json_response({"ok": False, "error": "Write it as latitude, longitude, for example 69.6492, 18.9553"}, status=400)
+        await db.set_setting("mesh_radar_position", text)
+        return json_response({"ok": True})
+
+    async def api_mesh_day(self, request: web.Request) -> web.Response:
+        """The Mesh page's day ring: messages, companions, repeaters and other
+        nodes heard and packets, by hour for 24 h, with the 7 days before."""
+        from .. import meshactivity, meshnodes
+        now = datetime.now()
+        activity = await db.get_mesh_activity(now - timedelta(days=8))
+        return json_response(meshactivity.day(activity, meshnodes.BOOK.rows(), now))
+
+    async def api_rf_day(self, request: web.Request) -> web.Response:
+        """The RF day ring: last 24 h by hour and category, the 7 days before,
+        car passes and remote presses at their minute, cars that come back."""
+        now = datetime.now()
+        rows = await db.get_rf_hits(now - timedelta(days=rfactivity.KEEP_DAYS))
+        return json_response(rfactivity.day(rows, now))
+
+    async def api_rf_stations(self, request: web.Request) -> web.Response:
+        """Weather stations heard in the last 7 days, newest first, with the
+        latest value of each reading and 24 h min/max for the RF log page."""
+        now = datetime.now()
+        rows = await db.get_rf_readings(now - timedelta(days=7))
+        stations = rfstations.summarize(rows, now)
+        names = await db.get_device_note_titles([s["key"] for s in stations]) if stations else {}
+        for s in stations:
+            s["name"] = names.get(s["key"])
+        return json_response({"stations": stations})
+
+    async def api_rf_station(self, request: web.Request) -> web.Response:
+        """One station's readings for the last 7 days (5-minute buckets)."""
+        key = request.query.get("key", "")
+        if not key.startswith("RF:"):
+            raise web.HTTPBadRequest(text="key must be an RF device key")
+        now = datetime.now()
+        rows = await db.get_rf_readings(now - timedelta(days=7), key)
+        return json_response({
+            "key": key, "now": now,
+            "readings": [{"ts": r["ts"], "rssi": r["rssi"], **{k: v for k, v in r["values"].items() if k != "channel"}}
+                         for r in rows],
+        })
 
     async def api_rf_log(self, request: web.Request) -> web.Response:
         """Raw, un-deduplicated rtl_433 events for the /rf page -- every
@@ -1903,6 +2664,29 @@ class WebServer:
         stats = await db.get_live_stats(window)
         return json_response(stats)
 
+    async def api_device_day(self, request: web.Request) -> web.Response:
+        """Device Details' 24 h ring: per hour of the day, the days this
+        device was around in the last 30 and its signal (db.get_device_day_profile)."""
+        return json_response(await db.get_device_day_profile(request.match_info["mac"]))
+
+    async def api_dayring(self, request: web.Request) -> web.Response:
+        """The dashboard's 24 h ring (2.0): per-hour devices, usual, new and
+        people today, the most-seen devices' hours, and today's alerts."""
+        live = await db.get_live_stats(300)
+        most = live.get("most_seen", [])[:5]
+        ring = await db.get_day_ring([m["mac"] for m in most])
+        ring["most_seen"] = [{
+            "mac": m["mac"], "name": m.get("friendly_name") or m.get("vendor") or m["mac"],
+            "sightings": m.get("total_sightings"), "hours": ring["presence"].get(m["mac"], [False] * 24),
+        } for m in most]
+        del ring["presence"]
+        for a in ring["alerts"]:
+            t = a.get("device_type") or "unknown"
+            a["icon"] = get_type_icon(t).strip("[]")
+            a["label"] = get_type_label(t) if a.get("reason") != "watched" else "Watched"
+            a["name"] = a.get("friendly_name") or a.get("vendor") or a["mac"]
+        return json_response(ring)
+
     # ========================================================================
     # Settings API
     # ========================================================================
@@ -1922,6 +2706,7 @@ class WebServer:
             "new_device_threshold_minutes": settings.new_device_threshold_minutes,
             "notify_watched_return": settings.notify_watched_return,
             "notify_watched_leave": settings.notify_watched_leave,
+            "notify_watched_approach": settings.notify_watched_approach,
             "watched_absence_minutes": settings.watched_absence_minutes,
             "watched_return_minutes": settings.watched_return_minutes,
             "heartbeat_url": settings.heartbeat_url or "",
@@ -1934,6 +2719,9 @@ class WebServer:
             "ble_spam_threshold": settings.ble_spam_threshold,
             "ble_spam_window_seconds": settings.ble_spam_window_seconds,
             "tracker_follow_alert_enabled": settings.tracker_follow_alert_enabled,
+            "drone_alert_enabled": settings.drone_alert_enabled,
+            "min_alert_confidence": settings.min_alert_confidence,
+            "watch_names": settings.watch_names,
             "tracker_follow_min_sightings": settings.tracker_follow_min_sightings,
             "tracker_follow_min_minutes": settings.tracker_follow_min_minutes,
             "tracker_follow_max_gap_minutes": settings.tracker_follow_max_gap_minutes,
@@ -1979,6 +2767,7 @@ class WebServer:
                 new_device_threshold_minutes=int(data.get("new_device_threshold_minutes", 0)),
                 notify_watched_return=data.get("notify_watched_return", True),
                 notify_watched_leave=data.get("notify_watched_leave", True),
+                notify_watched_approach=bool(data.get("notify_watched_approach", False)),
                 watched_absence_minutes=int(data.get("watched_absence_minutes", 30)),
                 watched_return_minutes=int(data.get("watched_return_minutes", 5)),
                 heartbeat_url=heartbeat_url,
@@ -1991,6 +2780,9 @@ class WebServer:
                 ble_spam_threshold=int(data.get("ble_spam_threshold", 40)),
                 ble_spam_window_seconds=int(data.get("ble_spam_window_seconds", 15)),
                 tracker_follow_alert_enabled=data.get("tracker_follow_alert_enabled", True),
+                drone_alert_enabled=data.get("drone_alert_enabled", True),
+                min_alert_confidence=data.get("min_alert_confidence") if data.get("min_alert_confidence") in ("low", "medium", "high") else "low",
+                watch_names="\n".join(x.strip() for x in str(data.get("watch_names") or "").splitlines() if x.strip())[:1000],
                 tracker_follow_min_sightings=int(data.get("tracker_follow_min_sightings", 30)),
                 tracker_follow_min_minutes=int(data.get("tracker_follow_min_minutes", 20)),
                 tracker_follow_max_gap_minutes=max(1, int(data.get("tracker_follow_max_gap_minutes", 20))),
@@ -2349,6 +3141,7 @@ class WebServer:
             if problem:
                 return json_response({"error": problem}, status=400)
             ears.HUB.take(ear["id"], heard)
+            ears.HUB.note_wifi(ear["id"], body.get("wifi_rssi"))
             software = body.get("software") if isinstance(body.get("software"), str) else None
             await db.note_ear_contact(ear["id"], request.remote, software[:64] if software else None, len(heard))
             return json_response({"taken": len(heard), "skipped": skipped,
@@ -2361,7 +3154,22 @@ class WebServer:
         for row in rows:
             row["enabled"] = bool(row["enabled"])
             row["status"] = ears.HUB.ear_status(row["id"])
-        return json_response({"ears": rows, "protocol": ears.PROTOCOL_VERSION})
+            row["rssi_offsets"] = ears.parse_offsets(row.get("rssi_offsets"))
+        return json_response({"ears": rows, "protocol": ears.PROTOCOL_VERSION,
+                              "local_rssi_offset": await self._local_rssi_offset()})
+
+    async def _local_rssi_offset(self) -> float:
+        return ears.parse_offsets({"": await db.get_raw_setting("local_rssi_offset") or 0}).get("", 0.0)
+
+    async def api_ears_local(self, request: web.Request) -> web.Response:
+        """Calibration of BlueWatch's own radio for "nearest ear": {"offset": dB}."""
+        try:
+            data = await request.json()
+        except Exception:
+            return json_response({"error": "bad request"}, status=400)
+        value = ears.parse_offsets({"": data.get("offset")}).get("", 0.0)
+        await db.set_setting("local_rssi_offset", str(value))
+        return json_response({"status": "ok", "local_rssi_offset": value})
 
     async def api_create_ear(self, request: web.Request) -> web.Response:
         try:
@@ -2386,7 +3194,17 @@ class WebServer:
         if name is not None:
             name = " ".join(str(name).split())[:40] or None
         enabled = data.get("enabled")
-        ok = await db.update_ear(ear_id, name=name, enabled=None if enabled is None else bool(enabled))
+        zone = data.get("zone")
+        if zone is not None:
+            zone = " ".join(str(zone).split())[:30]
+        ring = data.get("ring")
+        if ring is not None:
+            ring = str(ring)
+        offsets = None
+        if "rssi_offsets" in data:
+            offsets = json.dumps(ears.parse_offsets(data.get("rssi_offsets")))
+        ok = await db.update_ear(ear_id, name=name, enabled=None if enabled is None else bool(enabled), zone=zone, ring=ring,
+                                 rssi_offsets=offsets)
         self._ear_cache.clear()
         return json_response({"status": "ok"} if ok else {"error": "not found"}, status=200 if ok else 404)
 
@@ -2404,18 +3222,25 @@ class WebServer:
         """Who hears this device: the built-in radio and every remote ear,
         live (last 10 minutes) plus the stored per-listener history."""
         mac = request.match_info["mac"].upper()
-        names = {row["id"]: row["name"] for row in await db.list_ears()}
+        ear_rows = await db.list_ears()
+        names = {row["id"]: row["name"] for row in ear_rows}
+        offsets = {row["id"]: ears.parse_offsets(row.get("rssi_offsets")) for row in ear_rows}
         live = []
         if self._scanner is not None:
             local = self._scanner.get_live_rssi(mac)
             if local is not None and local["seconds_ago"] <= 600:
                 live.append({"ear": "BlueWatch", "listener": "this unit", "local": True,
-                             "rssi": local["rssi"], "seconds_ago": round(local["seconds_ago"], 1)})
+                             "rssi": local["rssi"], "seconds_ago": round(local["seconds_ago"], 1),
+                             "offset": await self._local_rssi_offset()})
         for row in ears.HUB.live_for(mac):
             live.append({"ear": names.get(row["ear_id"], "ear"), "listener": row["listener"],
-                         "local": False, "rssi": row["rssi"], "seconds_ago": row["seconds_ago"]})
+                         "local": False, "rssi": row["rssi"], "seconds_ago": row["seconds_ago"],
+                         "offset": ears.offset_for(offsets.get(row["ear_id"], {}), row["listener"])})
+        for r in live:
+            # "nearest" compares calibrated levels (Config > Ears)
+            r["rssi_cal"] = round(r["rssi"] + r["offset"], 1)
         recent = [r for r in live if r["seconds_ago"] <= 60]
-        nearest = max(recent, key=lambda r: r["rssi"]) if len(recent) > 1 else None
+        nearest = max(recent, key=lambda r: r["rssi_cal"]) if len(recent) > 1 else None
         history = await db.get_ear_heard_for_device(mac)
         return json_response({
             "mac": mac,
@@ -2546,7 +3371,53 @@ class WebServer:
         site = web.TCPSite(self._runner, self.host, self.port)
         await site.start()
         logger.info(f"Web dashboard available at http://{self.host}:{self.port}")
+        await self.apply_tls()
         return self._runner
+
+    async def apply_tls(self, mode: Optional[str] = None, port: Optional[int] = None) -> Optional[str]:
+        """Start, restart or stop the HTTPS site: to `mode`/`port`, or to the
+        saved settings when not given. Returns an error text, or None. The
+        new certificate is loaded before anything is stopped, and if the new
+        site does not start, the old one is started again."""
+        from .. import tls
+        if mode is None:
+            mode = await db.get_raw_setting("https_mode") or "off"
+        if port is None:
+            try:
+                port = int(await db.get_raw_setting("https_port") or tls.DEFAULT_PORT)
+            except ValueError:
+                port = tls.DEFAULT_PORT
+        ctx = None
+        if mode != "off":
+            try:
+                ctx = await asyncio.to_thread(tls.context_for, mode)
+            except Exception as e:
+                return f"The certificate does not load: {e}"
+            if ctx is None:
+                return "No certificate yet: paste a certificate and key first."
+        old, old_conf = getattr(self, "_tls_site", None), getattr(self, "_tls_conf", None)
+        if old is not None:
+            await old.stop()
+            self._tls_site = None
+        if mode == "off":
+            self._tls_conf = None
+            return None
+        try:
+            site = web.TCPSite(self._runner, self.host, port, ssl_context=ctx)
+            await site.start()
+            self._tls_site, self._tls_conf = site, (port, ctx)
+            logger.info(f"HTTPS dashboard available on port {port} ({mode})")
+            return None
+        except Exception as e:
+            logger.warning(f"HTTPS not started on port {port}: {e}")
+            if old_conf is not None:
+                try:
+                    back = web.TCPSite(self._runner, self.host, old_conf[0], ssl_context=old_conf[1])
+                    await back.start()
+                    self._tls_site, self._tls_conf = back, old_conf
+                except Exception as e2:
+                    logger.warning(f"HTTPS: could not restart the previous site: {e2}")
+            return str(e)
 
     async def stop(self) -> None:
         """Stop the web server."""

@@ -7,7 +7,7 @@ import logging
 import re
 import statistics
 import aiosqlite
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from dataclasses import dataclass
 
@@ -29,6 +29,8 @@ class Device:
     # Automatic classification, stored so SQL filters/counts can use it.
     # device_type (manual override) wins over it.
     auto_type: Optional[str] = None
+    auto_confidence: Optional[str] = None   # "high" / "medium" / "low" (classifier.py)
+    manual_confidence: Optional[str] = None # set by hand, wins over the above
     ignored: bool = False
     watched: bool = False  # Device of Interest
     first_seen: Optional[datetime] = None
@@ -122,6 +124,9 @@ class Settings:
     type_alert_types: tuple[str, ...] = ("flipper", "attack")
     notify_watched_return: bool = True
     notify_watched_leave: bool = True
+    # A watched device whose signal climbs fast (someone carrying it coming
+    # closer). Idea from AntiHunter's baseline "significant RSSI change".
+    notify_watched_approach: bool = False
     watched_absence_minutes: int = 30  # Minutes before "left"
     watched_return_minutes: int = 5    # Minutes of absence before "return" triggers
     new_device_threshold_minutes: int = 0  # 0 = immediate, >0 = deferred
@@ -150,6 +155,17 @@ class Settings:
     # or lingers far longer than a passerby would, distinct from (and
     # rarer than) the generic type_alert_types immediate alert above.
     tracker_follow_alert_enabled: bool = True
+    # Any drone (Remote ID over Bluetooth or Wi-Fi, DJI DroneID, drone address
+    # blocks, RC links) alerts at once, whatever the signal, plus one alert
+    # when several new drones show up together (Fieldwatch 1.2.0 idea).
+    drone_alert_enabled: bool = True
+    # Type-based alerts only for types this sure (classifier confidence):
+    # "low" = every match, "medium", "high". Drones and manual types always alert.
+    min_alert_confidence: str = "low"
+    # Names to watch for, one per line, on Bluetooth names and Wi-Fi network
+    # names. Plain text is a prefix; * and ? make a whole-name pattern. Case
+    # is ignored. (SquachWatch-CYD's "MY ALERTS" idea.)
+    watch_names: str = ""
     tracker_follow_min_sightings: int = 30
     tracker_follow_min_minutes: int = 20  # first_seen..last_seen span required
     tracker_follow_max_gap_minutes: int = 20  # a longer gap starts the span over
@@ -264,6 +280,28 @@ CREATE TABLE IF NOT EXISTS rf_band (
     PRIMARY KEY (freq, bucket)
 ) WITHOUT ROWID;
 
+-- RF day ring (rfactivity.py): one row per rtl_433 device per minute
+-- (weather per 15 minutes) with its category, kept 30 days.
+CREATE TABLE IF NOT EXISTS rf_hits (
+    key TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    cat TEXT NOT NULL,
+    info TEXT,
+    PRIMARY KEY (key, ts)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_rf_hits_ts ON rf_hits(ts);
+
+-- Weather stations (rfstations.py): one climate reading per rtl_433 sensor
+-- per 5-minute bucket, kept 8 days, for the Weather stations box on /rf.
+CREATE TABLE IF NOT EXISTS rf_readings (
+    device_key TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    values_json TEXT NOT NULL,
+    rssi REAL,
+    PRIMARY KEY (device_key, ts)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_rf_readings_ts ON rf_readings(ts);
+
 CREATE TABLE IF NOT EXISTS rf_band_events (
     freq TEXT NOT NULL,
     started TEXT NOT NULL,
@@ -337,6 +375,98 @@ CREATE INDEX IF NOT EXISTS idx_identities_name ON identities(name COLLATE NOCASE
 CREATE INDEX IF NOT EXISTS idx_devices_last_seen_sort ON devices(COALESCE(last_seen, ''));
 -- Supports the "First seen within" filter's `d.first_seen >= ?` range scan.
 CREATE INDEX IF NOT EXISTS idx_devices_first_seen ON devices(first_seen);
+
+-- Mesh log (meshlog.py): text messages on public Meshtastic/MeshCore channels.
+CREATE TABLE IF NOT EXISTS mesh_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at TIMESTAMP NOT NULL,
+    network TEXT NOT NULL,
+    channel TEXT,
+    channel_idx INTEGER,
+    sender_id TEXT,
+    sender_name TEXT,
+    text TEXT NOT NULL,
+    rssi REAL,
+    snr REAL,
+    hops INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_messages_time ON mesh_messages(received_at);
+
+-- Mesh page day ring (meshactivity.py): the minutes each node was heard,
+-- and packets per minute and network (also those naming no node). 30 days.
+CREATE TABLE IF NOT EXISTS mesh_hits (
+    network TEXT NOT NULL,
+    node TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    PRIMARY KEY (network, node, ts)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_mesh_hits_ts ON mesh_hits(ts);
+CREATE TABLE IF NOT EXISTS mesh_signal (
+    network TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    packets INTEGER NOT NULL DEFAULT 0,
+    rssi_sum REAL NOT NULL DEFAULT 0,
+    rssi_n INTEGER NOT NULL DEFAULT 0,
+    rssi_min REAL,
+    rssi_max REAL,
+    snr_sum REAL NOT NULL DEFAULT 0,
+    snr_n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (network, ts)
+) WITHOUT ROWID;
+
+-- Mesh nodes heard by a LoRa sniffer (meshnodes.py), one row per node.
+CREATE TABLE IF NOT EXISTS mesh_nodes (
+    network TEXT NOT NULL,
+    node TEXT NOT NULL,
+    name TEXT,
+    short_name TEXT,
+    role TEXT,
+    lat REAL,
+    lon REAL,
+    public_key TEXT,
+    first_seen TIMESTAMP,
+    last_seen TIMESTAMP,
+    packets INTEGER NOT NULL DEFAULT 0,
+    rssi REAL,
+    best_rssi REAL,
+    snr REAL,
+    hops INTEGER,
+    min_hops INTEGER,
+    PRIMARY KEY (network, node)
+);
+
+-- Mesh 2 map (meshmap.py): radio links seen in the mesh, from relays,
+-- MeshCore paths and Meshtastic neighbour lists. a < b; "me" is our node.
+CREATE TABLE IF NOT EXISTS mesh_links (
+    network TEXT NOT NULL,
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    packets INTEGER NOT NULL DEFAULT 0,
+    last_seen TEXT,
+    snr REAL,
+    PRIMARY KEY (network, a, b)
+) WITHOUT ROWID;
+
+-- What nodes say about their own power and air (Meshtastic telemetry). 30 days.
+CREATE TABLE IF NOT EXISTS mesh_telemetry (
+    network TEXT NOT NULL,
+    node TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    battery REAL, voltage REAL, ch_util REAL, air_util REAL, temp REAL, humidity REAL, uptime REAL,
+    PRIMARY KEY (network, node, ts)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_mesh_telemetry_ts ON mesh_telemetry(ts);
+
+-- Where nodes said they were, when they moved 50 m or more (Mesh 2 trails). 30 days.
+CREATE TABLE IF NOT EXISTS mesh_positions (
+    network TEXT NOT NULL,
+    node TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    PRIMARY KEY (network, node, ts)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_mesh_positions_ts ON mesh_positions(ts);
 """
 
 _CANONICAL_MAC_GLOB = (
@@ -555,6 +685,14 @@ async def init_db() -> None:
             # advertisement formats in advdecode.py (a JSON list of blocks).
             ("adv_state", "TEXT"),
             ("adv_state_at", "TIMESTAMP"),
+            ("auto_confidence", "TEXT"),
+            # Malformed adverts heard from this device (esp32_scanner.py),
+            # see malformed_is_repeated().
+            ("malformed_hits", "INTEGER NOT NULL DEFAULT 0"),
+            ("malformed_at", "TIMESTAMP"),
+            # Confidence set by hand in Device details ("high"/"medium"/"low");
+            # wins over auto_confidence and the manual-type rule.
+            ("manual_confidence", "TEXT"),
         ]
 
         for column, column_type in migrations:
@@ -564,6 +702,30 @@ async def init_db() -> None:
             except Exception:
                 pass  # Column already exists
 
+        try:
+            await db.execute("ALTER TABLE mesh_messages ADD COLUMN repeats INTEGER NOT NULL DEFAULT 0")
+            await db.commit()
+        except Exception:
+            pass  # Column already exists (message board repeat count, 2.0)
+        # Mesh 2: a MeshCore message's path (repeater key bytes, hex, comma
+        # separated), a node's hardware and its last telemetry.
+        for table, column, column_type in (
+                ("mesh_messages", "path", "TEXT"), ("mesh_nodes", "hw", "TEXT"),
+                ("mesh_nodes", "battery", "REAL"), ("mesh_nodes", "voltage", "REAL"),
+                ("mesh_nodes", "ch_util", "REAL"), ("mesh_nodes", "air_util", "REAL"),
+                ("mesh_nodes", "temp", "REAL"), ("mesh_nodes", "humidity", "REAL"),
+                ("mesh_nodes", "uptime", "REAL"), ("mesh_nodes", "telemetry_at", "TEXT")):
+            try:
+                await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+                await db.commit()
+            except Exception:
+                pass  # Column already exists
+        for column, column_type in (("zone", "TEXT"), ("ring", "TEXT"), ("rssi_offsets", "TEXT")):
+            try:
+                await db.execute(f"ALTER TABLE ears ADD COLUMN {column} {column_type}")
+                await db.commit()
+            except Exception:
+                pass  # Column already exists (perimeter zones, 2.0)
         group_migrations = [
             ("parent_id", "INTEGER REFERENCES device_groups(id)"),
         ]
@@ -628,6 +790,13 @@ def _parse_device_row(row) -> Device:
             service_uuids = json.loads(row["service_uuids"])
         except (json.JSONDecodeError, TypeError):
             pass
+    # Malformed adverts are counted, not stored as a tag (older rows may
+    # still carry it). The tag is put back only for a device that keeps
+    # sending them, so one broken packet never makes an attack tool.
+    service_uuids = [u for u in service_uuids if u != MALFORMED_TAG]
+    malformed_hits = (row["malformed_hits"] if "malformed_hits" in keys else 0) or 0
+    if malformed_is_repeated(malformed_hits, row["total_sightings"] or 0):
+        service_uuids.append(MALFORMED_TAG)
 
     # Parse manufacturer_data from JSON (company_id -> hex string -> bytes)
     manufacturer_data = {}
@@ -702,6 +871,8 @@ def _parse_device_row(row) -> Device:
         friendly_name=row["friendly_name"],
         device_type=row["device_type"] if "device_type" in keys else None,
         auto_type=row["auto_type"] if "auto_type" in keys else None,
+        auto_confidence=row["auto_confidence"] if "auto_confidence" in keys else None,
+        manual_confidence=row["manual_confidence"] if "manual_confidence" in keys else None,
         ignored=bool(row["ignored"]),
         watched=bool(row["watched"]) if "watched" in keys else False,
         first_seen=datetime.fromisoformat(row["first_seen"]) if row["first_seen"] else None,
@@ -1266,6 +1437,131 @@ async def get_global_stats(include_ignored: bool = True) -> dict:
     }
 
 
+async def get_day_ring(most_seen_macs: list[str], usual_days: int = 7, now: Optional[datetime] = None) -> dict:
+    """Per-hour figures for the dashboard's day ring (2.0): devices heard
+    each hour today against the median of the same hour over the last
+    `usual_days` days (hourly_seen), new devices per hour (first_seen),
+    people per hour (the highest 10-minute Crowd count), which of the given
+    most-seen devices were around each hour, and today's priority alerts."""
+    now = now or datetime.now()
+    day = now.date()
+    t0 = f"{day.isoformat()}T00"
+    t1 = f"{(day + timedelta(days=1)).isoformat()}T00"
+    u0 = f"{(day - timedelta(days=usual_days)).isoformat()}T00"
+    start = datetime.combine(day, datetime.min.time())
+    today = [0] * 24
+    per_day: dict[str, list[int]] = {}
+    fresh = [0] * 24
+    people = [None] * 24
+    presence: dict[str, list[bool]] = {m: [False] * 24 for m in most_seen_macs}
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT substr(hour, 1, 10), CAST(substr(hour, 12, 2) AS INTEGER), COUNT(*) FROM hourly_seen "
+            "WHERE hour >= ? AND hour < ? GROUP BY 1, 2", (u0, t1),
+        ) as cursor:
+            for d, h, n in await cursor.fetchall():
+                if h is None or not 0 <= h < 24:
+                    continue
+                if d == day.isoformat():
+                    today[h] = n
+                else:
+                    per_day.setdefault(d, [0] * 24)[h] = n
+        async with db.execute(
+            "SELECT CAST(substr(first_seen, 12, 2) AS INTEGER), COUNT(*) FROM devices WHERE first_seen >= ? GROUP BY 1",
+            (start.isoformat(),),
+        ) as cursor:
+            for h, n in await cursor.fetchall():
+                if h is not None and 0 <= h < 24:
+                    fresh[h] = n
+        async with db.execute(
+            "SELECT CAST(substr(bucket, 12, 2) AS INTEGER), MAX(people) FROM crowd_buckets "
+            "WHERE minutes = 10 AND bucket >= ? GROUP BY 1", (start.isoformat(timespec="minutes"),),
+        ) as cursor:
+            for h, n in await cursor.fetchall():
+                if h is not None and 0 <= h < 24:
+                    people[h] = n
+        if most_seen_macs:
+            marks = ",".join("?" for _ in most_seen_macs)
+            async with db.execute(
+                f"SELECT mac, CAST(substr(hour, 12, 2) AS INTEGER) FROM hourly_seen WHERE hour >= ? AND hour < ? AND mac IN ({marks})",
+                (t0, t1, *most_seen_macs),
+            ) as cursor:
+                for mac, h in await cursor.fetchall():
+                    if mac in presence and h is not None and 0 <= h < 24:
+                        presence[mac][h] = True
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT a.id, a.mac, a.device_type, a.reason, a.first_seen, a.dismissed_at, d.friendly_name, d.vendor "
+            "FROM type_alerts a LEFT JOIN devices d ON d.mac = a.mac WHERE a.first_seen >= ? ORDER BY a.first_seen",
+            (start.isoformat(),),
+        ) as cursor:
+            alerts = [dict(r) for r in await cursor.fetchall()]
+    usual = []
+    for h in range(24):
+        vals = sorted(v[h] for v in per_day.values())
+        usual.append(vals[len(vals) // 2] if vals else None)
+    for a in alerts:
+        try:
+            a["hour"] = datetime.fromisoformat(a["first_seen"]).hour
+        except (TypeError, ValueError):
+            a["hour"] = None
+    return {
+        "hour": now.hour,
+        "minute": now.minute,
+        "hours": [{"h": h, "today": today[h] if h <= now.hour else None, "usual": usual[h],
+                   "new": fresh[h] if h <= now.hour else None, "people": people[h]} for h in range(24)],
+        "presence": presence,
+        "alerts": alerts,
+    }
+
+
+async def get_device_day_profile(mac: str, days: int = 30, now: Optional[datetime] = None) -> dict:
+    """Device Details 2.0 ring: for each hour of the day over the last
+    `days` days, on which days this device (and the other addresses linked to
+    it as one identity) was heard, its average signal per day, and the
+    range. From sightings, which pruning may have thinned out."""
+    now = now or datetime.now()
+    first_day = (now - timedelta(days=days - 1)).date()
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT mac FROM devices WHERE identity_id IS NOT NULL AND identity_id = "
+            "(SELECT identity_id FROM devices WHERE mac = ?)", (mac,),
+        ) as cursor:
+            macs = [r[0] for r in await cursor.fetchall()] or [mac]
+        if mac not in macs:
+            macs.append(mac)
+        marks = ",".join("?" for _ in macs)
+        async with db.execute(
+            "SELECT substr(timestamp, 1, 10), CAST(substr(timestamp, 12, 2) AS INTEGER), "
+            "AVG(rssi), MIN(rssi), MAX(rssi), COUNT(*) FROM sightings "
+            f"WHERE mac IN ({marks}) AND timestamp >= ? GROUP BY 1, 2",
+            (*macs, first_day.isoformat()),
+        ) as cursor:
+            rows = await cursor.fetchall()
+    day_index = {(first_day + timedelta(days=i)).isoformat(): i for i in range(days)}
+    hours = [{"h": h, "present": [False] * days, "rssi": [None] * days, "lo": None, "hi": None, "sightings": 0}
+             for h in range(24)]
+    for d, h, avg, lo, hi, n in rows:
+        i = day_index.get(d)
+        if i is None or h is None or not 0 <= h < 24:
+            continue
+        o = hours[h]
+        o["present"][i] = True
+        o["rssi"][i] = round(avg) if avg is not None else None
+        o["sightings"] += n
+        if lo is not None:
+            o["lo"] = lo if o["lo"] is None else min(o["lo"], lo)
+        if hi is not None:
+            o["hi"] = hi if o["hi"] is None else max(o["hi"], hi)
+    for o in hours:
+        vals = sorted(v for v in o["rssi"] if v is not None)
+        o["days"] = sum(o["present"])
+        o["median"] = vals[len(vals) // 2] if vals else None
+        o["per_day"] = round(o["sightings"] / o["days"]) if o["days"] else 0
+    return {"days": days, "first_day": first_day.isoformat(), "hour": now.hour, "minute": now.minute,
+            "addresses": len(macs), "hours": hours}
+
+
 async def get_live_stats(active_within_seconds: int, most_seen_limit: int = 5) -> dict:
     """Stats for the "nearby now" live view: how many devices are currently
     in range (last seen within the window), and the currently-active
@@ -1334,6 +1630,54 @@ async def get_live_stats(active_within_seconds: int, most_seen_limit: int = 5) -
     }
 
 
+MALFORMED_TAG = "ble-sig:malformed"
+MALFORMED_MIN_HITS = 3          # broken adverts before a device counts as sending them
+MALFORMED_MIN_SHARE = 0.2       # ... and at least this share of its sightings
+
+
+def malformed_is_repeated(hits: int, sightings: int) -> bool:
+    """A fuzzer or crash tool sends broken adverts again and again; a normal
+    device with one glitch (or a packet cut short on the way) does not."""
+    return hits >= MALFORMED_MIN_HITS and hits >= MALFORMED_MIN_SHARE * max(sightings, 1)
+
+
+class ExcludeList:
+    """Full addresses or address blocks (first 3-5 bytes) never stored.
+    Reloaded from settings by the daemon; lookups are in memory."""
+
+    def __init__(self) -> None:
+        self.full: set[str] = set()
+        self.prefixes: tuple[str, ...] = ()
+        self.text = ""
+
+    def load(self, text: Optional[str]) -> None:
+        self.text = text or ""
+        full, pre = set(), []
+        for line in self.text.splitlines():
+            v = line.split("#", 1)[0].strip().upper().replace("-", ":")
+            if not v:
+                continue
+            parts = v.split(":")
+            if len(parts) == 6:
+                full.add(v)
+            elif 3 <= len(parts) <= 5 and all(len(p) == 2 for p in parts):
+                pre.append(v + ":")
+        self.full, self.prefixes = full, tuple(pre)
+
+    def matches(self, mac: Optional[str]) -> bool:
+        if not mac or not (self.full or self.prefixes):
+            return False
+        m = mac.upper()
+        return m in self.full or m.startswith(self.prefixes)
+
+
+EXCLUDE = ExcludeList()
+
+# Live signal readings (radar, zones) skip never-store addresses too.
+from . import livesignal as _livesignal  # noqa: E402
+_livesignal.LiveSignal.skip = staticmethod(EXCLUDE.matches)
+
+
 async def upsert_device(
     mac: str,
     vendor: Optional[str] = None,
@@ -1354,6 +1698,14 @@ async def upsert_device(
     from .classifier import identify_apple_model, decode_apple_activity, decode_samsung_status, identify_apple_unknown_label, identify_ibeacon_label, decode_drone_remote_id, decode_dult_state
     from .fastpair_models import identify_fastpair_device, decode_fastpair_battery
     from . import advdecode, company_identifiers
+
+    # Config > Operations > Never store: a listed address or address block is
+    # not written at all (nothing stored, nothing alerted).
+    if EXCLUDE.matches(mac):
+        return Device(mac=mac, friendly_name=friendly_name, ignored=True), False
+    malformed = bool(service_uuids) and MALFORMED_TAG in service_uuids
+    if malformed:
+        service_uuids = [u for u in service_uuids if u != MALFORMED_TAG] or None
 
     now = datetime.now()
     uuids_json = json.dumps(service_uuids) if service_uuids else None
@@ -1431,7 +1783,7 @@ async def upsert_device(
     # SmartTag, Sidewalk, Microsoft Nearby Sharing, ...): same live,
     # overwritten-every-sighting treatment. A computer name from Nearby
     # Sharing or a HomeKit category also fills an empty friendly_name.
-    adv_state = (advdecode.decode_adv_state(manufacturer_data, service_data, service_uuids)
+    adv_state = (advdecode.decode_adv_state(manufacturer_data, service_data, service_uuids, friendly_name)
                  if (manufacturer_data or service_data) else None)
     adv_state_json = json.dumps(adv_state) if adv_state else None
     if not friendly_name:
@@ -1520,7 +1872,7 @@ async def upsert_device(
                     except (json.JSONDecodeError, TypeError):
                         pass
                 # Merge UUIDs (keep unique)
-                merged = list(set(existing_uuids + service_uuids))
+                merged = [u for u in set(existing_uuids + service_uuids) if u != MALFORMED_TAG]
                 updates.append("service_uuids = ?")
                 params.append(json.dumps(merged))
 
@@ -1744,11 +2096,16 @@ async def upsert_device(
                     appearance,
                 )
                 if fp:
+                    # Candidates: other randomized addresses with the same
+                    # fingerprint that went quiet 10 s to 20 min ago. Then
+                    # classifier.pick_rotation_match() keeps the one whose
+                    # last signal fits the new one (rotation handover) and
+                    # refuses when two fit equally well.
                     cutoff = (now - timedelta(minutes=20)).isoformat()
-                    grace = (now - timedelta(seconds=30)).isoformat()
+                    grace = (now - timedelta(seconds=10)).isoformat()
                     async with db.execute(
                         """
-                        SELECT mac, identity_id FROM devices
+                        SELECT mac, identity_id, last_seen FROM devices
                         WHERE mac != ?
                           AND last_seen >= ? AND last_seen <= ?
                         ORDER BY last_seen DESC
@@ -1757,7 +2114,7 @@ async def upsert_device(
                         (mac, cutoff, grace),
                     ) as cursor:
                         candidates = await cursor.fetchall()
-                    match = None
+                    same_fp = []
                     for cand in candidates:
                         if not _is_randomized_mac(cand["mac"]):
                             continue
@@ -1772,9 +2129,22 @@ async def upsert_device(
                             json.loads(cand_row["service_data"]) if cand_row["service_data"] else {},
                             cand_row["appearance"],
                         )
-                        if cand_fp == fp:
-                            match = cand
-                            break
+                        if cand_fp != fp:
+                            continue
+                        async with db.execute(
+                            "SELECT rssi FROM sightings WHERE mac = ? ORDER BY timestamp DESC LIMIT 1",
+                            (cand["mac"],),
+                        ) as cursor:
+                            last = await cursor.fetchone()
+                        try:
+                            gap_s = (now - datetime.fromisoformat(cand["last_seen"])).total_seconds()
+                        except (TypeError, ValueError):
+                            continue
+                        same_fp.append({
+                            "mac": cand["mac"], "identity_id": cand["identity_id"],
+                            "gap_s": gap_s, "last_rssi": last["rssi"] if last else None,
+                        })
+                    match = classifier.pick_rotation_match(same_fp, rssi)
                     if match:
                         if match["identity_id"] is not None:
                             target_identity_id = match["identity_id"]
@@ -1806,6 +2176,9 @@ async def upsert_device(
             "INSERT OR IGNORE INTO hourly_seen (hour, mac) VALUES (?, ?)",
             (now.strftime("%Y-%m-%dT%H"), mac)
         )
+        if malformed:
+            await db.execute("UPDATE devices SET malformed_hits = malformed_hits + 1, malformed_at = ? WHERE mac = ?",
+                             (now.isoformat(), mac))
 
         await db.commit()
 
@@ -1855,6 +2228,18 @@ async def set_device_type(mac: str, device_type: str) -> None:
             "UPDATE devices SET device_type = ? WHERE mac = ?",
             (device_type, mac)
         )
+        await db.commit()
+
+
+CONFIDENCE_LEVELS = ("high", "medium", "low")
+
+
+async def set_device_confidence(mac: str, confidence: Optional[str]) -> None:
+    """Set a device's confidence by hand, or back to automatic (None)."""
+    if confidence is not None and confidence not in CONFIDENCE_LEVELS:
+        raise ValueError(f"invalid confidence: {confidence}")
+    async with _connect() as db:
+        await db.execute("UPDATE devices SET manual_confidence = ? WHERE mac = ?", (confidence, mac))
         await db.commit()
 
 
@@ -2249,6 +2634,7 @@ async def get_settings() -> Settings:
         ),
         notify_watched_return=settings_dict.get("notify_watched_return", "1") == "1",
         notify_watched_leave=settings_dict.get("notify_watched_leave", "1") == "1",
+        notify_watched_approach=settings_dict.get("notify_watched_approach", "0") == "1",
         watched_absence_minutes=int(settings_dict.get("watched_absence_minutes", "30")),
         watched_return_minutes=int(settings_dict.get("watched_return_minutes", "5")),
         new_device_threshold_minutes=int(settings_dict.get("new_device_threshold_minutes", "0")),
@@ -2265,6 +2651,9 @@ async def get_settings() -> Settings:
         ble_spam_threshold=int(settings_dict.get("ble_spam_threshold", "40")),
         ble_spam_window_seconds=int(settings_dict.get("ble_spam_window_seconds", "15")),
         tracker_follow_alert_enabled=settings_dict.get("tracker_follow_alert_enabled", "1") == "1",
+        drone_alert_enabled=settings_dict.get("drone_alert_enabled", "1") == "1",
+        min_alert_confidence=settings_dict.get("min_alert_confidence", "low") or "low",
+        watch_names=settings_dict.get("watch_names", "") or "",
         tracker_follow_min_sightings=int(settings_dict.get("tracker_follow_min_sightings", "30")),
         tracker_follow_min_minutes=int(settings_dict.get("tracker_follow_min_minutes", "20")),
         tracker_follow_max_gap_minutes=int(settings_dict.get("tracker_follow_max_gap_minutes", "20")),
@@ -2306,6 +2695,7 @@ async def update_settings(settings: Settings) -> None:
             ("type_alert_types", ",".join(settings.type_alert_types)),
             ("notify_watched_return", "1" if settings.notify_watched_return else "0"),
             ("notify_watched_leave", "1" if settings.notify_watched_leave else "0"),
+            ("notify_watched_approach", "1" if settings.notify_watched_approach else "0"),
             ("watched_absence_minutes", str(settings.watched_absence_minutes)),
             ("watched_return_minutes", str(settings.watched_return_minutes)),
             ("new_device_threshold_minutes", str(settings.new_device_threshold_minutes)),
@@ -2319,6 +2709,9 @@ async def update_settings(settings: Settings) -> None:
             ("ble_spam_threshold", str(settings.ble_spam_threshold)),
             ("ble_spam_window_seconds", str(settings.ble_spam_window_seconds)),
             ("tracker_follow_alert_enabled", "1" if settings.tracker_follow_alert_enabled else "0"),
+            ("drone_alert_enabled", "1" if settings.drone_alert_enabled else "0"),
+            ("min_alert_confidence", settings.min_alert_confidence or "low"),
+            ("watch_names", settings.watch_names or ""),
             ("tracker_follow_min_sightings", str(settings.tracker_follow_min_sightings)),
             ("tracker_follow_min_minutes", str(settings.tracker_follow_min_minutes)),
             ("tracker_follow_max_gap_minutes", str(settings.tracker_follow_max_gap_minutes)),
@@ -2787,7 +3180,7 @@ async def list_ears() -> list[dict]:
         db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT e.id, e.name, e.token_hint, e.enabled, e.created_at, e.last_contact,"
-            " e.last_address, e.software, e.heard_total,"
+            " e.last_address, e.software, e.heard_total, e.zone, e.ring, e.rssi_offsets,"
             " (SELECT COUNT(DISTINCT h.mac) FROM ear_heard h WHERE h.ear_id = e.id"
             "    AND h.last_heard >= ?) AS devices_today"
             " FROM ears e ORDER BY e.name COLLATE NOCASE",
@@ -2806,8 +3199,19 @@ async def get_ear_by_token_hash(token_hash: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
-async def update_ear(ear_id: int, name: Optional[str] = None, enabled: Optional[bool] = None) -> bool:
+async def update_ear(ear_id: int, name: Optional[str] = None, enabled: Optional[bool] = None,
+                     zone: Optional[str] = None, ring: Optional[str] = None,
+                     rssi_offsets: Optional[str] = None) -> bool:
     sets, args = [], []
+    if rssi_offsets is not None:
+        sets.append("rssi_offsets = ?")
+        args.append(rssi_offsets or None)
+    if zone is not None:
+        sets.append("zone = ?")
+        args.append(zone or None)
+    if ring is not None:
+        sets.append("ring = ?")
+        args.append(ring if ring in ("outer", "inner") else None)
     if name is not None:
         sets.append("name = ?")
         args.append(name)
@@ -2843,6 +3247,7 @@ async def note_ear_contact(ear_id: int, address: Optional[str], software: Option
 async def record_ear_heard(rows: list[tuple]) -> None:
     """rows: (mac, ear_id, listener, age_seconds, last_rssi, best_rssi, hits)
     as handed over by ears.EarHub.drain()."""
+    rows = [r for r in rows if not EXCLUDE.matches(r[0])]   # Never store
     if not rows:
         return
     now = datetime.now()
@@ -2919,6 +3324,365 @@ async def set_rtl433_settings(enabled: bool, frequencies: str) -> None:
         await db.commit()
 
 
+def address_run(values: list[int], target: int, max_step: int) -> list[int]:
+    """The run of address suffixes around `target` where each next one is at
+    most `max_step` above the previous (sorted, distinct)."""
+    vals = sorted(set(values) | {target})
+    i = vals.index(target)
+    lo = hi = i
+    while lo > 0 and vals[lo] - vals[lo - 1] <= max_step:
+        lo -= 1
+    while hi < len(vals) - 1 and vals[hi + 1] - vals[hi] <= max_step:
+        hi += 1
+    return vals[lo:hi + 1]
+
+
+ROLLOUT_MAX_STEP = 16
+ROLLOUT_MIN_UNITS = 3
+
+
+async def get_last_rssi(mac: str) -> Optional[int]:
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT rssi FROM sightings WHERE mac = ? ORDER BY timestamp DESC LIMIT 1", (mac,)
+        ) as cursor:
+            row = await cursor.fetchone()
+    return row[0] if row else None
+
+
+async def get_address_run(mac: str, days: int = 30) -> Optional[dict]:
+    """Rollout clue (idea: AntiHunter Command Center's "sequentialMac" fleet
+    rule, MIT): other fixed-address devices from the same maker block whose
+    addresses are numbered close to this one, seen in the last `days`. A
+    maker hands out addresses in order, so several units with near-consecutive
+    addresses usually came out of one batch: one installer's cameras, a
+    company's vans, a building's sensors. None if fewer than
+    ROLLOUT_MIN_UNITS or the address is randomized/not a MAC."""
+    mac = (mac or "").upper()
+    if len(mac) != 17 or mac.count(":") != 5 or _is_randomized_mac(mac):
+        return None
+    prefix = mac[:9]
+    since = (datetime.now() - timedelta(days=days)).isoformat()
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT mac FROM devices WHERE mac >= ? AND mac < ? AND last_seen >= ?",
+            (prefix, prefix[:8] + ";", since),
+        ) as cursor:
+            macs = [r[0].upper() for r in await cursor.fetchall()]
+    values = {}
+    for m in macs:
+        try:
+            values[int(m[9:].replace(":", ""), 16)] = m
+        except ValueError:
+            continue
+    target = int(mac[9:].replace(":", ""), 16)
+    run = address_run(list(values), target, ROLLOUT_MAX_STEP)
+    if len(run) < ROLLOUT_MIN_UNITS:
+        return None
+    return {"units": len(run), "first": values.get(run[0], mac), "last": values.get(run[-1], mac), "days": days}
+
+
+MESH_KEEP_DAYS_DEFAULT = 90
+
+
+async def get_mesh_settings() -> dict:
+    """Mesh log targets ("" = off, a serial path or "tcp:host[:port]", see
+    meshlog.parse_target) and how many days of messages to keep (0 = forever)."""
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT key, value FROM settings WHERE key IN "
+            "('mesh_meshtastic', 'mesh_meshcore', 'mesh_keep_days', 'mesh_sniffers', 'mesh_hashtags')"
+        ) as cursor:
+            values = {k: v for k, v in await cursor.fetchall()}
+    try:
+        keep = int(values.get("mesh_keep_days", MESH_KEEP_DAYS_DEFAULT))
+    except (TypeError, ValueError):
+        keep = MESH_KEEP_DAYS_DEFAULT
+    return {
+        "meshtastic": values.get("mesh_meshtastic") or "",
+        "meshcore": values.get("mesh_meshcore") or "",
+        "keep_days": max(0, keep),
+        # LoRa sniffers (bluewatch-lora firmware), one target per line.
+        "sniffers": [x for x in (values.get("mesh_sniffers") or "").splitlines() if x.strip()],
+        # MeshCore #hashtag channels to decrypt besides Public.
+        "hashtags": [x for x in (values.get("mesh_hashtags") or "").split() if x.strip()],
+    }
+
+
+async def get_mesh_config() -> dict:
+    """Config > Mesh: region, Meshtastic preset and channel, this node's
+    name, its Meshtastic node number (made once), and the TCP tx key."""
+    from . import meshtx
+    raw = await get_raw_setting("mesh_config")
+    try:
+        cfg = json.loads(raw) if raw else {}
+    except ValueError:
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    changed = False
+    if not cfg.get("node_id"):
+        cfg["node_id"] = meshtx.new_node_id()
+        changed = True
+    cfg.setdefault("region", "EU")
+    cfg.setdefault("meshtastic_preset", "LongFast")
+    cfg.setdefault("meshtastic_channel", "LongFast")
+    cfg.setdefault("node_name", "BlueWatch")
+    cfg.setdefault("short_name", "BW")
+    cfg.setdefault("tx_key", "")
+    if changed:
+        await set_setting("mesh_config", json.dumps(cfg))
+    return cfg
+
+
+async def set_mesh_config(cfg: dict) -> dict:
+    await set_setting("mesh_config", json.dumps(cfg))
+    return cfg
+
+
+async def _mesh_radio_commands() -> list[str]:
+    from . import meshtx
+    try:
+        return [s.command() for s in meshtx.radio_settings(await get_mesh_config()).values()]
+    except Exception:
+        return []
+
+
+async def set_mesh_settings(meshtastic: str, meshcore: str, keep_days: int,
+                            sniffers: Optional[list] = None, hashtags: Optional[list] = None) -> None:
+    sniffers = [str(x).strip()[:200] for x in (sniffers or []) if str(x).strip()][:4]
+    tags = []
+    for t in hashtags or []:
+        t = str(t).strip()
+        if t:
+            t = t if t.startswith("#") else "#" + t
+            if t not in tags:
+                tags.append(t[:40])
+    async with _connect() as db:
+        for key, value in (("mesh_meshtastic", (meshtastic or "").strip()[:200]),
+                           ("mesh_meshcore", (meshcore or "").strip()[:200]),
+                           ("mesh_sniffers", "\n".join(sniffers)),
+                           ("mesh_hashtags", " ".join(tags[:20])),
+                           ("mesh_keep_days", str(max(0, min(3650, int(keep_days)))))):
+            await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
+        await db.commit()
+
+
+async def add_mesh_message(msg) -> int:
+    """Store one meshlog.MeshMessage. Returns its id."""
+    async with _connect() as db:
+        cursor = await db.execute(
+            "INSERT INTO mesh_messages (received_at, network, channel, channel_idx, sender_id, sender_name, text, rssi, snr, hops, path) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (msg.received_at.isoformat(), msg.network, msg.channel, msg.channel_idx, msg.sender_id,
+             msg.sender_name, msg.text, msg.rssi, msg.snr, msg.hops, getattr(msg, "path", None)),
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def count_mesh_repeat(row_id: int) -> None:
+    """The same message heard once more (a repeater, our own reply echoed)."""
+    async with _connect() as db:
+        await db.execute("UPDATE mesh_messages SET repeats = repeats + 1 WHERE id = ?", (row_id,))
+        await db.commit()
+
+
+async def get_mesh_messages(network: Optional[str] = None, query: Optional[str] = None,
+                            before_id: Optional[int] = None, limit: int = 200) -> list[dict]:
+    """Newest first. `query` matches text or sender name (case-insensitive)."""
+    where, params = [], []
+    if network:
+        where.append("network = ?")
+        params.append(network)
+    if query:
+        where.append("(text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\')")
+        like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        params += [like, like]
+    if before_id:
+        where.append("id < ?")
+        params.append(before_id)
+    sql = "SELECT * FROM mesh_messages"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(max(1, min(1000, limit)))
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(sql, params) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def get_mesh_counts(since: datetime) -> dict:
+    """Messages and distinct senders per network since `since`."""
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT network, COUNT(*), COUNT(DISTINCT COALESCE(sender_id, sender_name)) "
+            "FROM mesh_messages WHERE received_at >= ? GROUP BY network",
+            (since.isoformat(),),
+        ) as cursor:
+            rows = await cursor.fetchall()
+    return {r[0]: {"messages": r[1], "senders": r[2]} for r in rows}
+
+
+async def prune_mesh_messages(keep_days: int) -> int:
+    if keep_days <= 0:
+        return 0
+    cutoff = (datetime.now() - timedelta(days=keep_days)).isoformat()
+    async with _connect() as db:
+        cursor = await db.execute("DELETE FROM mesh_messages WHERE received_at < ?", (cutoff,))
+        await db.commit()
+        return cursor.rowcount
+
+
+MESH_NODE_COLUMNS = ("network", "node", "name", "short_name", "role", "lat", "lon", "public_key",
+                     "first_seen", "last_seen", "packets", "rssi", "best_rssi", "snr", "hops", "min_hops",
+                     "hw", "battery", "voltage", "ch_util", "air_util", "temp", "humidity", "uptime", "telemetry_at")
+
+
+async def save_mesh_nodes(rows: list[dict]) -> None:
+    if not rows:
+        return
+    cols = ", ".join(MESH_NODE_COLUMNS)
+    marks = ", ".join("?" for _ in MESH_NODE_COLUMNS)
+    async with _connect() as db:
+        await db.executemany(f"INSERT OR REPLACE INTO mesh_nodes ({cols}) VALUES ({marks})",
+                             [tuple(r.get(c) for c in MESH_NODE_COLUMNS) for r in rows])
+        await db.commit()
+
+
+async def get_mesh_nodes(limit: int = 5000) -> list[dict]:
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM mesh_nodes ORDER BY last_seen DESC LIMIT ?", (limit,)) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+MESH_ACTIVITY_DAYS = 30
+
+
+async def save_mesh_links(rows: list[tuple]) -> None:
+    """meshnodes.BOOK.take_links(): (network, a, b, packets, last_seen, snr)."""
+    if not rows:
+        return
+    async with _connect() as db:
+        await db.executemany("INSERT OR REPLACE INTO mesh_links (network, a, b, packets, last_seen, snr) "
+                             "VALUES (?, ?, ?, ?, ?, ?)", rows)
+        cutoff = (datetime.now() - timedelta(days=MESH_ACTIVITY_DAYS)).isoformat()
+        await db.execute("DELETE FROM mesh_links WHERE last_seen < ?", (cutoff,))
+        await db.commit()
+
+
+async def get_mesh_links() -> list[dict]:
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM mesh_links ORDER BY last_seen DESC LIMIT 20000") as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def save_mesh_telemetry(rows: list[tuple]) -> None:
+    """meshnodes.BOOK.take_telemetry(); drops rows over 30 days."""
+    if not rows:
+        return
+    async with _connect() as db:
+        await db.executemany("INSERT OR REPLACE INTO mesh_telemetry (network, node, ts, battery, voltage, ch_util, "
+                             "air_util, temp, humidity, uptime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        cutoff = (datetime.now() - timedelta(days=MESH_ACTIVITY_DAYS)).isoformat()
+        await db.execute("DELETE FROM mesh_telemetry WHERE ts < ?", (cutoff,))
+        await db.commit()
+
+
+async def get_mesh_telemetry(since: datetime) -> list[dict]:
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM mesh_telemetry WHERE ts >= ? ORDER BY ts", (since.isoformat(),)) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def save_mesh_positions(rows: list[tuple]) -> None:
+    """meshnodes.BOOK.take_positions(); drops rows over 30 days."""
+    if not rows:
+        return
+    async with _connect() as db:
+        await db.executemany("INSERT OR REPLACE INTO mesh_positions (network, node, ts, lat, lon) VALUES (?, ?, ?, ?, ?)", rows)
+        cutoff = (datetime.now() - timedelta(days=MESH_ACTIVITY_DAYS)).isoformat()
+        await db.execute("DELETE FROM mesh_positions WHERE ts < ?", (cutoff,))
+        await db.commit()
+
+
+async def get_mesh_positions(since: datetime) -> list[dict]:
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM mesh_positions WHERE ts >= ? ORDER BY ts LIMIT 50000", (since.isoformat(),)) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def get_mesh_hours(since: datetime, network: Optional[str] = None, node: Optional[str] = None) -> list[tuple]:
+    """Nodes heard per day and hour: (network, "YYYY-MM-DD", hour, nodes).
+    With network and node: that node's minutes heard per day and hour."""
+    sql = ("SELECT network, substr(ts, 1, 10), CAST(substr(ts, 12, 2) AS INTEGER), COUNT(DISTINCT node) "
+           "FROM mesh_hits WHERE ts >= ?")
+    args: list = [since.isoformat()]
+    if network and node:
+        sql = sql.replace("COUNT(DISTINCT node)", "COUNT(*)") + " AND network = ? AND node = ?"
+        args += [network, node]
+    sql += " GROUP BY 1, 2, 3"
+    async with _connect() as db:
+        async with db.execute(sql, args) as cursor:
+            return [tuple(r) for r in await cursor.fetchall()]
+
+
+async def save_mesh_activity(hits: list[tuple], traffic: list[tuple]) -> None:
+    """meshnodes.BOOK.take_activity() to the database; drops rows over 30 days."""
+    if not hits and not traffic:
+        return
+    async with _connect() as db:
+        await db.executemany("INSERT OR IGNORE INTO mesh_hits (network, node, ts) VALUES (?, ?, ?)", hits)
+        await db.executemany(
+            "INSERT INTO mesh_signal (network, ts, packets, rssi_sum, rssi_n, rssi_min, rssi_max, snr_sum, snr_n) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(network, ts) DO UPDATE SET "
+            "packets = packets + excluded.packets, rssi_sum = rssi_sum + excluded.rssi_sum, rssi_n = rssi_n + excluded.rssi_n, "
+            "rssi_min = MIN(COALESCE(rssi_min, excluded.rssi_min), COALESCE(excluded.rssi_min, rssi_min)), "
+            "rssi_max = MAX(COALESCE(rssi_max, excluded.rssi_max), COALESCE(excluded.rssi_max, rssi_max)), "
+            "snr_sum = snr_sum + excluded.snr_sum, snr_n = snr_n + excluded.snr_n", traffic)
+        cutoff = (datetime.now() - timedelta(days=MESH_ACTIVITY_DAYS)).isoformat()
+        await db.execute("DELETE FROM mesh_hits WHERE ts < ?", (cutoff,))
+        await db.execute("DELETE FROM mesh_signal WHERE ts < ?", (cutoff,))
+        await db.commit()
+
+
+async def get_mesh_activity(since: datetime) -> dict:
+    """Hits, traffic and messages since a time, oldest first, for the day ring."""
+    out: dict = {"hits": [], "traffic": [], "messages": []}
+    async with _connect() as db:
+        async with db.execute("SELECT network, node, ts FROM mesh_hits WHERE ts >= ? ORDER BY ts", (since.isoformat(),)) as c:
+            out["hits"] = [{"network": n, "node": node, "ts": datetime.fromisoformat(ts)} for n, node, ts in await c.fetchall()]
+        async with db.execute("SELECT network, ts, packets, rssi_sum, rssi_n, rssi_min, rssi_max, snr_sum, snr_n FROM mesh_signal "
+                              "WHERE ts >= ? ORDER BY ts", (since.isoformat(),)) as c:
+            out["traffic"] = [{"network": n, "ts": datetime.fromisoformat(ts), "packets": p, "rssi_sum": rs, "rssi_n": rn,
+                               "rssi_min": rmin, "rssi_max": rmax, "snr_sum": ss, "snr_n": sn}
+                              for n, ts, p, rs, rn, rmin, rmax, ss, sn in await c.fetchall()]
+        async with db.execute("SELECT received_at, network, channel, sender_id, sender_name, rssi, snr, hops FROM mesh_messages "
+                              "WHERE received_at >= ? ORDER BY received_at", (since.isoformat(),)) as c:
+            for ts, n, ch, sid, sname, rssi, snr, hops in await c.fetchall():
+                try:
+                    out["messages"].append({"ts": datetime.fromisoformat(str(ts)), "network": n, "channel": ch, "sender_id": sid,
+                                            "sender_name": sname, "rssi": rssi, "snr": snr, "hops": hops})
+                except ValueError:
+                    continue
+    return out
+
+
+async def prune_mesh_nodes(keep_days: int) -> int:
+    if keep_days <= 0:
+        return 0
+    cutoff = (datetime.now() - timedelta(days=keep_days)).isoformat()
+    async with _connect() as db:
+        cursor = await db.execute("DELETE FROM mesh_nodes WHERE last_seen < ?", (cutoff,))
+        await db.commit()
+        return cursor.rowcount
+
+
 RTL433_METER_REGIONS = ("off", "eu", "na")
 
 
@@ -2948,6 +3712,8 @@ async def log_rf_event(model: Optional[str], device_key: Optional[str], rssi: Op
     every event, un-deduplicated, independent of the devices table. Prunes
     down to the newest _RF_LOG_MAX_ROWS each time so this exploratory table
     never grows unbounded."""
+    if EXCLUDE.matches(device_key):   # Never store
+        return
     async with _connect() as db:
         await db.execute(
             "INSERT INTO rf_log (model, device_key, rssi, raw_json) VALUES (?, ?, ?, ?)",
@@ -3017,9 +3783,162 @@ async def get_rf_band_events(limit: int = 30) -> list[dict]:
             rows = await cursor.fetchall()
     return [
         {"freq": f, "started": st, "ended": en, "baseline": b, "peak": p,
-         "delta": round(p - b, 1) if p is not None and b is not None else None}
+         "delta": round(p - b, 1) if p is not None and b is not None else None,
+         "kind": "broadband" if " + " in (f or "") else "band"}
         for f, st, en, b, p in rows
     ]
+
+
+_rf_readings_pruned = 0.0
+
+
+async def save_rf_reading(device_key: str, values: dict, rssi: Optional[float], now: Optional[datetime] = None) -> None:
+    """One weather-station reading; the newest in each 5-minute bucket wins."""
+    global _rf_readings_pruned
+    from . import rfstations
+    if EXCLUDE.matches(device_key):
+        return
+    now = now or datetime.now()
+    async with _connect() as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO rf_readings (device_key, ts, values_json, rssi) VALUES (?, ?, ?, ?)",
+            (device_key, rfstations.bucket(now).isoformat(), json.dumps(values), rssi),
+        )
+        if time.monotonic() - _rf_readings_pruned > 3600:
+            _rf_readings_pruned = time.monotonic()
+            cutoff = (now - timedelta(days=rfstations.KEEP_DAYS)).isoformat()
+            await db.execute("DELETE FROM rf_readings WHERE ts < ?", (cutoff,))
+        await db.commit()
+
+
+async def get_rf_readings(since: datetime, device_key: Optional[str] = None) -> list[dict]:
+    """Weather-station readings since a time, oldest first."""
+    sql = "SELECT device_key, ts, values_json, rssi FROM rf_readings WHERE ts >= ?"
+    params: list = [since.isoformat()]
+    if device_key is not None:
+        sql += " AND device_key = ?"
+        params.append(device_key)
+    async with _connect() as db:
+        async with db.execute(sql + " ORDER BY ts", params) as cursor:
+            rows = await cursor.fetchall()
+    out = []
+    for key, ts, vj, rssi in rows:
+        try:
+            out.append({"device_key": key, "ts": datetime.fromisoformat(ts), "values": json.loads(vj), "rssi": rssi})
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+_rf_hits_pruned = 0.0
+
+
+async def save_rf_hit(key: str, cat: str, info: Optional[str], now: Optional[datetime] = None) -> None:
+    """One rtl_433 device heard, for the RF day ring; one row per minute."""
+    global _rf_hits_pruned
+    from . import rfactivity
+    now = now or datetime.now()
+    async with _connect() as db:
+        await db.execute("INSERT OR REPLACE INTO rf_hits (key, ts, cat, info) VALUES (?, ?, ?, ?)",
+                         (key, rfactivity.minute(now, cat).isoformat(), cat, info))
+        if time.monotonic() - _rf_hits_pruned > 3600:
+            _rf_hits_pruned = time.monotonic()
+            await db.execute("DELETE FROM rf_hits WHERE ts < ?", ((now - timedelta(days=rfactivity.KEEP_DAYS)).isoformat(),))
+        await db.commit()
+
+
+async def get_rf_hits(since: datetime) -> list[dict]:
+    async with _connect() as db:
+        async with db.execute("SELECT key, ts, cat, info FROM rf_hits WHERE ts >= ? ORDER BY ts", (since.isoformat(),)) as cursor:
+            rows = await cursor.fetchall()
+    out = []
+    for key, ts, cat, info in rows:
+        try:
+            out.append({"key": key, "ts": datetime.fromisoformat(ts), "cat": cat, "info": info})
+        except ValueError:
+            continue
+    return out
+
+
+async def backfill_rf_hits() -> int:
+    """Fill rf_hits from the raw RF log once (per rfactivity.BACKFILL)."""
+    from . import rfactivity
+    if await get_raw_setting("rf_hits_backfill") == rfactivity.BACKFILL:
+        return 0
+    zone = timefmt.server_zone()
+    rows = {}
+    async with _connect() as db:
+        async with db.execute("SELECT timestamp, model, device_key, raw_json FROM rf_log WHERE device_key IS NOT NULL ORDER BY id") as cursor:
+            for stamp, model, key, raw_json in await cursor.fetchall():
+                try:
+                    raw = json.loads(raw_json)
+                    utc = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
+                    when = (utc.astimezone(zone) if zone else utc.astimezone()).replace(tzinfo=None)
+                except (ValueError, TypeError):
+                    continue
+                cat = rfactivity.category(model, raw)
+                rows[(key, rfactivity.minute(when, cat).isoformat())] = (cat, rfactivity.info(cat, raw))
+        await db.execute("DELETE FROM rf_hits")
+        await db.executemany("INSERT OR REPLACE INTO rf_hits (key, ts, cat, info) VALUES (?, ?, ?, ?)",
+                             [(k, ts, c, i) for (k, ts), (c, i) in rows.items()])
+        await db.commit()
+    await set_setting("rf_hits_backfill", rfactivity.BACKFILL)
+    return len(rows)
+
+
+async def get_device_note_titles(macs: list[str]) -> dict:
+    """First line of each device's note, used as a name where a device has
+    no name of its own (weather stations)."""
+    out: dict = {}
+    async with _connect() as db:
+        for start in range(0, len(macs), 400):
+            subset = macs[start:start + 400]
+            async with db.execute(
+                f"SELECT mac, notes FROM devices WHERE notes IS NOT NULL AND mac IN ({', '.join('?' for _ in subset)})",
+                subset,
+            ) as cursor:
+                for mac, notes in await cursor.fetchall():
+                    title = (notes or "").strip().splitlines()[0].strip() if (notes or "").strip() else ""
+                    if title:
+                        out[mac] = title[:40]
+    return out
+
+
+async def backfill_rf_readings() -> int:
+    """Fill rf_readings from the raw RF log once (per BACKFILL version), so
+    stations show up with some history right after an upgrade."""
+    from . import rfstations
+    if await get_raw_setting("rf_readings_backfill") == rfstations.BACKFILL:
+        return 0
+    async with _connect() as db:
+        await db.execute("DELETE FROM rf_readings")
+        async with db.execute("SELECT timestamp, model, device_key, rssi, raw_json FROM rf_log "
+                              "WHERE device_key IS NOT NULL ORDER BY id") as cursor:
+            rows = await cursor.fetchall()
+        cutoff = datetime.now() - timedelta(days=rfstations.KEEP_DAYS)
+        batch = {}
+        for stamp, model, key, rssi, raw_json in rows:
+            if EXCLUDE.matches(key):
+                continue
+            try:
+                raw = json.loads(raw_json)
+                # rf_log.timestamp is SQLite's CURRENT_TIMESTAMP (UTC); store local like everything else.
+                utc = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
+                zone = timefmt.server_zone()
+                when = (utc.astimezone(zone) if zone else utc.astimezone()).replace(tzinfo=None)
+            except (ValueError, TypeError):
+                continue
+            values = rfstations.stored_values(raw)
+            if when < cutoff or not rfstations.is_station(model, values):
+                continue
+            batch[(key, rfstations.bucket(when).isoformat())] = (json.dumps(values), rssi)
+        await db.executemany(
+            "INSERT OR REPLACE INTO rf_readings (device_key, ts, values_json, rssi) VALUES (?, ?, ?, ?)",
+            [(k, ts, vj, r) for (k, ts), (vj, r) in batch.items()],
+        )
+        await db.commit()
+    await set_setting("rf_readings_backfill", rfstations.BACKFILL)
+    return len(batch)
 
 
 async def get_rf_log(limit: int = 200) -> list[dict]:
@@ -3213,15 +4132,20 @@ _stats_overview_cache: tuple = (0.0, None)
 _stats_overview_lock = None  # asyncio.Lock, created lazily inside the loop
 
 
-def _auto_classify(d: Device) -> str:
-    """Automatic classification of a device row (ignores any manual override)."""
-    from .classifier import classify_device
+def _auto_classify_detail(d: Device) -> tuple:
+    """(type, confidence, reason) of a device row, ignoring any manual override."""
+    from .classifier import classify_device_detail
 
-    return classify_device(
+    return classify_device_detail(
         d.vendor, d.friendly_name, d.service_uuids, d.device_class,
         d.manufacturer_data, appearance=d.appearance,
         service_data=d.service_data, mac=d.mac,
     )
+
+
+def _auto_classify(d: Device) -> str:
+    """Automatic classification of a device row (ignores any manual override)."""
+    return _auto_classify_detail(d)[0]
 
 
 def _computed_device_type(d: Device) -> str:
@@ -3247,13 +4171,14 @@ async def _refresh_auto_type(device: Device) -> None:
     sig = _classification_signature(device)
     if device.auto_type is not None and _auto_type_sig.get(device.mac) == sig:
         return
-    new_type = _auto_classify(device)
+    new_type, grade, _ = _auto_classify_detail(device)
     _auto_type_sig[device.mac] = sig
-    if new_type != device.auto_type:
+    if new_type != device.auto_type or grade != device.auto_confidence:
         async with _connect() as db:
-            await db.execute("UPDATE devices SET auto_type = ? WHERE mac = ?", (new_type, device.mac))
+            await db.execute("UPDATE devices SET auto_type = ?, auto_confidence = ? WHERE mac = ?",
+                             (new_type, grade, device.mac))
             await db.commit()
-        device.auto_type = new_type
+        device.auto_type, device.auto_confidence = new_type, grade
 
 
 async def recompute_auto_types(after_rowid: int = 0, limit: int = 200) -> tuple[int, int, int]:
@@ -3271,11 +4196,12 @@ async def recompute_auto_types(after_rowid: int = 0, limit: int = 200) -> tuple[
         for r in rows:
             last = r["rid"]
             d = _parse_device_row(r)
-            new_type = _auto_classify(d)
+            new_type, grade, _ = _auto_classify_detail(d)
             _auto_type_sig[d.mac] = _classification_signature(d)
-            if new_type != d.auto_type:
-                await db.execute("UPDATE devices SET auto_type = ? WHERE mac = ?", (new_type, d.mac))
-                changed += 1
+            if new_type != d.auto_type or grade != d.auto_confidence:
+                await db.execute("UPDATE devices SET auto_type = ?, auto_confidence = ? WHERE mac = ?",
+                                 (new_type, grade, d.mac))
+                changed += new_type != d.auto_type
         await db.commit()
     return last, len(rows), changed
 
@@ -3290,9 +4216,10 @@ async def backfill_auto_types(limit: int = 200) -> int:
         ) as cursor:
             devices = [_parse_device_row(r) for r in await cursor.fetchall()]
         for d in devices:
-            new_type = _auto_classify(d)
+            new_type, grade, _ = _auto_classify_detail(d)
             _auto_type_sig[d.mac] = _classification_signature(d)
-            await db.execute("UPDATE devices SET auto_type = ? WHERE mac = ?", (new_type, d.mac))
+            await db.execute("UPDATE devices SET auto_type = ?, auto_confidence = ? WHERE mac = ?",
+                             (new_type, grade, d.mac))
         await db.commit()
     return len(devices)
 
@@ -3411,7 +4338,14 @@ async def get_stats_overview(force: bool = False, stale_ok: bool = False) -> dic
         return result
 
 
-async def record_type_alerts(type_alert_types, regap_minutes: int = 5, active_seconds: int = 45) -> int:
+def _confidence_floor(min_confidence: Optional[str]) -> list:
+    """The auto_confidence values at or above `min_confidence`."""
+    order = ["low", "medium", "high"]
+    return order[order.index(min_confidence):] if min_confidence in order else order
+
+
+async def record_type_alerts(type_alert_types, regap_minutes: int = 5, active_seconds: int = 45,
+                             min_confidence: str = "low") -> int:
     """Create or refresh the sticky dashboard alerts for devices that are on the
     watchlist or of an alert type (drone, Flipper, camera ...) and were seen just
     now. An alert stays until someone dismisses it. A dismissed alert stays
@@ -3423,8 +4357,21 @@ async def record_type_alerts(type_alert_types, regap_minutes: int = 5, active_se
     condition = "watched = 1"
     params: list = [cutoff]
     if types:
-        condition += f" OR COALESCE(device_type, auto_type) IN ({', '.join('?' for _ in types)})"
-        params += types
+        # A confidence set by hand decides. Otherwise a manual type is
+        # certain; an automatic one must reach the minimum confidence, except
+        # drones (they always alert). A device not graded yet
+        # (auto_confidence NULL, before the recompute) counts as sure.
+        floor = _confidence_floor(min_confidence)
+        marks = ', '.join('?' for _ in floor)
+        condition += (f" OR (COALESCE(device_type, auto_type) IN ({', '.join('?' for _ in types)})"
+                      f" AND (manual_confidence IN ({marks}) OR (manual_confidence IS NULL"
+                      " AND (device_type IS NOT NULL OR auto_type = 'drone' OR auto_confidence IS NULL"
+                      f" OR auto_confidence IN ({marks}))))"
+                      # Heard at least twice (one advert can be a corrupted
+                      # packet), except drones and anything set by hand.
+                      " AND (total_sightings >= 2 OR auto_type = 'drone' OR device_type IS NOT NULL"
+                      " OR manual_confidence IS NOT NULL))")
+        params += types + floor + floor
     created = 0
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
@@ -3458,6 +4405,35 @@ async def record_type_alerts(type_alert_types, regap_minutes: int = 5, active_se
                 await db.execute("UPDATE type_alerts SET last_seen = ? WHERE id = ?", (row["last_seen"], latest["id"]))
         await db.commit()
     return created
+
+
+async def get_open_drone_alerts(limit: int = 20) -> list[dict]:
+    """Open drone alerts with the device's own fields and last RSSI, in one
+    query. Drones are picked in SQL, so no number of other open alerts can
+    push a drone out of the list (the warning pop-up polls this every 4 s)."""
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT a.id, a.mac, a.first_seen, a.last_seen, d.friendly_name, d.vendor, d.bt_type, "
+            "d.rf_state, d.drone_state, "
+            "(SELECT s.rssi FROM sightings s WHERE s.mac = a.mac ORDER BY s.timestamp DESC LIMIT 1) AS rssi "
+            "FROM type_alerts a LEFT JOIN devices d ON d.mac = a.mac "
+            "WHERE a.dismissed_at IS NULL AND COALESCE(d.device_type, d.auto_type, a.device_type) = 'drone' "
+            "ORDER BY a.last_seen DESC LIMIT ?",
+            (limit,),
+        ) as cursor:
+            rows = [dict(r) for r in await cursor.fetchall()]
+    for r in rows:
+        state = {}
+        for key in ("rf_state", "drone_state"):
+            try:
+                src = json.loads(r.pop(key) or "null")
+            except (TypeError, ValueError):
+                src = None
+            if isinstance(src, dict):
+                state.update({k: v for k, v in src.items() if isinstance(v, (str, int, float, bool))})
+        r["state"] = state
+    return rows
 
 
 async def get_open_type_alerts(limit: int = 50) -> list[dict]:
@@ -4369,3 +5345,114 @@ async def save_crowd_bucket(minutes: int, bucket: datetime, counts: dict) -> Non
             (minutes, bucket.isoformat(timespec="minutes"), counts["people"], counts["devices"], counts["addresses"]),
         )
         await db.commit()
+
+
+async def get_recent_named_devices(days: int = 7, limit: int = 20000) -> list[dict]:
+    """Devices with a name seen in the last `days` days, newest first (for
+    the dashboard's Names to watch for panel)."""
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT mac, friendly_name, bt_type, last_seen FROM devices "
+            "WHERE friendly_name IS NOT NULL AND friendly_name != '' AND ignored = 0 AND last_seen >= ? "
+            "ORDER BY last_seen DESC LIMIT ?",
+            (cutoff, limit),
+        ) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+
+async def get_lorawan_operators(limit: int = 30) -> list[dict]:
+    """LoRaWAN operators heard by a LoRa sniffer (lorawan.py), newest first."""
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT mac, friendly_name, vendor, first_seen, last_seen, rf_state FROM devices "
+            "WHERE bt_type = 'lora' ORDER BY last_seen DESC LIMIT ?",
+            (limit,),
+        ) as cursor:
+            rows = [dict(r) for r in await cursor.fetchall()]
+    for r in rows:
+        try:
+            r["rf_state"] = json.loads(r["rf_state"]) if r["rf_state"] else {}
+        except ValueError:
+            r["rf_state"] = {}
+    return rows
+
+
+async def get_hourly_profile(days: int = 14) -> list[float]:
+    """Average number of devices heard in each hour of the day (0-23) over
+    the last `days` days, from hourly_seen."""
+    cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H")
+    out = [0.0] * 24
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT substr(hour, 12, 2), COUNT(*) FROM hourly_seen WHERE hour >= ? GROUP BY 1", (cutoff,)
+        ) as cursor:
+            for h, n in await cursor.fetchall():
+                try:
+                    out[int(h)] = n / days
+                except (TypeError, ValueError, IndexError):
+                    pass
+    return out
+
+
+async def delete_excluded_devices() -> int:
+    """Remove everything stored about addresses on the never-store list: the
+    device, its sightings, hours seen (day ring, statistics), alerts, which
+    ears heard it, and its raw rtl_433 decodes. Returns devices removed."""
+    if not (EXCLUDE.full or EXCLUDE.prefixes):
+        return 0
+    async with _connect() as db:
+        macs: set = set()
+        for table in ("devices", "ear_heard", "hourly_seen", "type_alerts"):
+            async with db.execute(f"SELECT DISTINCT mac FROM {table}") as cursor:
+                macs.update(r[0] for r in await cursor.fetchall() if EXCLUDE.matches(r[0]))
+        async with db.execute("SELECT DISTINCT device_key FROM rf_log WHERE device_key IS NOT NULL "
+                              "UNION SELECT DISTINCT device_key FROM rf_readings") as cursor:
+            rf_keys = [r[0] for r in await cursor.fetchall() if EXCLUDE.matches(r[0])]
+        macs_l = sorted(macs)
+        deleted = 0
+        for start in range(0, len(macs_l), 400):
+            subset = macs_l[start:start + 400]
+            ph = ", ".join("?" for _ in subset)
+            for table in ("sightings", "hourly_seen", "type_alerts", "ear_heard"):
+                await db.execute(f"DELETE FROM {table} WHERE mac IN ({ph})", subset)
+            cursor = await db.execute(f"DELETE FROM devices WHERE mac IN ({ph})", subset)
+            deleted += cursor.rowcount
+        for start in range(0, len(rf_keys), 400):
+            subset = rf_keys[start:start + 400]
+            await db.execute(f"DELETE FROM rf_log WHERE device_key IN ({', '.join('?' for _ in subset)})", subset)
+            await db.execute(f"DELETE FROM rf_readings WHERE device_key IN ({', '.join('?' for _ in subset)})", subset)
+        await db.commit()
+    return deleted
+
+
+async def get_ears_report(since: str, hide_apple: bool = False) -> dict:
+    """For the /ears page: every (device, ear, listener) heard since `since`,
+    with what BlueWatch's own radio heard of the same device in that time
+    (ears store sightings without RSSI, so rssi IS NOT NULL means our radio),
+    and how many devices only our radio heard."""
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT h.mac, h.ear_id, h.listener, h.last_heard, h.last_rssi, h.best_rssi, h.hits,"
+            " d.friendly_name, d.vendor, d.device_type, d.first_seen,"
+            " l.best AS local_best, l.last AS local_last, l.n AS local_hits"
+            " FROM ear_heard h LEFT JOIN devices d ON d.mac = h.mac"
+            " LEFT JOIN (SELECT mac, MAX(rssi) AS best, MAX(timestamp) AS last, COUNT(*) AS n FROM sightings"
+            "   WHERE timestamp >= ? AND rssi IS NOT NULL"
+            "   AND mac IN (SELECT mac FROM ear_heard WHERE last_heard >= ?) GROUP BY mac) l ON l.mac = h.mac"
+            " WHERE h.last_heard >= ?",
+            (since, since, since),
+        ) as cursor:
+            rows = [dict(row) for row in await cursor.fetchall()]
+        local_sql = "SELECT COUNT(DISTINCT s.mac) FROM sightings s"
+        if hide_apple:
+            local_sql += " LEFT JOIN devices d ON d.mac = s.mac"
+        local_sql += " WHERE s.timestamp >= ? AND s.rssi IS NOT NULL"
+        if hide_apple:
+            local_sql += " AND COALESCE(d.vendor, '') NOT LIKE 'Apple%'"
+        async with db.execute(local_sql, (since,)) as cursor:
+            local_total = (await cursor.fetchone())[0] or 0
+    return {"rows": rows, "local_total": local_total}
