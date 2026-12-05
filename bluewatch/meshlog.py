@@ -148,6 +148,11 @@ def _telemetry_values(telemetry) -> dict:
     return out
 
 
+def lorasniff_role(node_type) -> str:
+    from .lorasniff import MESHCORE_ROLES
+    return MESHCORE_ROLES.get(node_type, "") if isinstance(node_type, int) else ""
+
+
 def _clean(text) -> str:
     s = "".join(ch for ch in str(text or "") if ch.isprintable() or ch in "\n")
     return s.strip()[:MAX_TEXT]
@@ -202,6 +207,64 @@ class MeshtasticSource:
             raise RuntimeError("the node has no public channel to send on")
         await asyncio.to_thread(self.iface.sendText, text, channelIndex=idx)
         return f"Meshtastic node ({self.where}), channel {self.public.get(idx)}"
+
+    async def ask(self, node: str, what: str) -> dict:
+        """Mesh 2: ask one node for its route (traceroute), position or
+        telemetry through the own node. One request, answered by the node."""
+        try:
+            from meshtastic.protobuf import mesh_pb2, portnums_pb2, telemetry_pb2
+        except ImportError:  # older library layout
+            from meshtastic import mesh_pb2, portnums_pb2, telemetry_pb2
+        if self.iface is None:
+            raise RuntimeError("the Meshtastic node is not connected")
+        dest = int(node.lstrip("!"), 16)
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+
+        def done(p):
+            loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(p))
+
+        if what == "trace":
+            data, port = mesh_pb2.RouteDiscovery(), portnums_pb2.PortNum.TRACEROUTE_APP
+        elif what == "position":
+            data, port = mesh_pb2.Position(), portnums_pb2.PortNum.POSITION_APP
+        elif what == "telemetry":
+            data = telemetry_pb2.Telemetry()
+            data.device_metrics.CopyFrom(telemetry_pb2.DeviceMetrics())
+            port = portnums_pb2.PortNum.TELEMETRY_APP
+        else:
+            raise ValueError(what)
+        ch = min(self.public) if self.public else 0
+        await asyncio.to_thread(self.iface.sendData, data, destinationId=dest, portNum=port, wantResponse=True,
+                                onResponse=done, channelIndex=ch, hopLimit=3)
+        try:
+            p = await asyncio.wait_for(fut, 90)
+        except asyncio.TimeoutError:
+            raise RuntimeError("no answer within 90 s")
+        dec = p.get("decoded") or {}
+        if dec.get("portnum") == "ROUTING_APP":
+            err = (dec.get("routing") or {}).get("errorReason") or "no answer"
+            raise RuntimeError(f"the mesh answered: {err}")
+        if what == "trace":
+            rd = mesh_pb2.RouteDiscovery()
+            rd.ParseFromString(dec.get("payload") or b"")
+
+            def hops(ids, snrs, a, b):
+                ends = [a] + [f"!{x:08x}" for x in ids] + [b]
+                return [{"node": n, "snr": (snrs[i - 1] / 4 if 0 < i <= len(snrs) and snrs[i - 1] != -128 else None)}
+                        for i, n in enumerate(ends)]
+            me, them = f"!{int(p.get('to') or 0):08x}", f"!{int(p.get('from') or 0):08x}"
+            return {"kind": "trace", "towards": hops(rd.route, list(rd.snr_towards), me, them),
+                    "back": hops(rd.route_back, list(rd.snr_back), them, me) if len(rd.snr_back) else []}
+        if what == "position":
+            pos = dec.get("position") or {}
+            return {"kind": "position", "values": {k: pos.get(k) for k in ("latitude", "longitude", "altitude", "satsInView")
+                                                   if pos.get(k) is not None}}
+        values = _telemetry_values(dec.get("telemetry"))
+        if values:
+            from . import meshnodes
+            meshnodes.BOOK.set_telemetry(NETWORK_MESHTASTIC, node, values)
+        return {"kind": "telemetry", "values": values}
 
     async def start(self) -> None:
         await asyncio.to_thread(self._connect)
@@ -287,6 +350,11 @@ class MeshtasticSource:
             relay = packet.get("relayNode")
 
             def note():
+                try:
+                    from . import meshpackets
+                    meshpackets.LOG.add_meshtastic(packet, "Meshtastic node")
+                except Exception as e:
+                    logger.debug(f"Mesh 2 packets: {e}")
                 book = meshnodes.BOOK
                 book.count_packet(NETWORK_MESHTASTIC, rssi=rssi, snr=snr)
                 book.note(info, rssi, snr)
@@ -318,6 +386,8 @@ class MeshtasticSource:
             text = _clean((packet.get("decoded") or {}).get("text"))
             if not text:
                 return
+            if (packet.get("decoded") or {}).get("emoji"):   # a reaction (tapback) to another message
+                text = f"{text} (reaction)"
             sender = packet.get("fromId")
             user = ((self.iface.nodes or {}).get(sender) or {}).get("user") or {}
             hops = None
@@ -374,6 +444,11 @@ class MeshCoreSource:
             return
         self.rx_packets += 1
         meshnodes.BOOK.count_packet(NETWORK_MESHCORE, rssi=p.get("rssi"), snr=p.get("snr"))
+        try:
+            from . import meshpackets
+            meshpackets.LOG.add_raw(NETWORK_MESHCORE, raw, p.get("rssi"), p.get("snr"), "MeshCore node")
+        except Exception as e:
+            logger.debug(f"Mesh 2 packets: {e}")
         try:
             advert = lorasniff.meshcore_advert(raw)
             meshnodes.BOOK.note(advert, p.get("rssi"), p.get("snr"))
@@ -477,6 +552,88 @@ class MeshCoreSource:
         if ev is None or ev.type == EventType.ERROR:
             raise RuntimeError("the node did not send the advert")
         return f"MeshCore node ({self.where})"
+
+    async def ask(self, public_key: str, what: str, role: str = "") -> dict:
+        """Mesh 2: ask one MeshCore node through the own companion node:
+        status (repeaters and room servers; a guest login with no password
+        first when it does not answer), telemetry, or a trace there and back
+        along the known path, with the SNR at each hop."""
+        import random
+        from meshcore import EventType
+        if self.mc is None:
+            raise RuntimeError("the MeshCore node is not connected")
+        contact = self.mc.get_contact_by_key_prefix((public_key or "")[:12]) if public_key else None
+        if contact is None:
+            raise RuntimeError("not in your MeshCore node's contacts yet (it adds a node when it hears its advert)")
+        if what == "status":
+            res = await self.mc.commands.req_status_sync(contact, min_timeout=8)
+            if res is None and role in ("repeater", "room server"):
+                await self.mc.commands.send_login_sync(contact, "", min_timeout=8)
+                res = await self.mc.commands.req_status_sync(contact, min_timeout=8)
+            if res is None:
+                raise RuntimeError("no answer (it may need a login with a password)")
+            return {"kind": "status", "values": {k: v for k, v in res.items()
+                                                 if isinstance(v, (int, float)) and not isinstance(v, bool)}}
+        if what == "telemetry":
+            lpp = await self.mc.commands.req_telemetry_sync(contact, min_timeout=8)
+            if lpp is None:
+                raise RuntimeError("no answer")
+            vals = []
+            for x in lpp if isinstance(lpp, list) else []:
+                if isinstance(x, dict):
+                    v = x.get("value")
+                    vals.append({"type": str(x.get("type") or "")[:30],
+                                 "value": v if isinstance(v, (int, float, str)) else str(v)[:80]})
+            return {"kind": "telemetry", "lpp": vals}
+        if what == "trace":
+            plen = contact.get("out_path_len")
+            out_path = str(contact.get("out_path") or "")
+            way = [out_path[i:i + 2] for i in range(0, 2 * plen, 2)] if isinstance(plen, int) and 0 < plen < 64 else []
+            path = way + [public_key[:2]] + list(reversed(way))
+            tag = random.randint(1, 0xFFFFFFFF)
+            ev = await self.mc.commands.send_trace(path=",".join(path), tag=tag)
+            if ev is None or ev.type == EventType.ERROR:
+                raise RuntimeError("the node did not send the trace")
+            wait = min(max((ev.payload or {}).get("suggested_timeout", 10000) / 800, 10), 60)
+            res = await self.mc.dispatcher.wait_for_event(EventType.TRACE_DATA, attribute_filters={"tag": tag}, timeout=wait)
+            if res is None:
+                raise RuntimeError("no answer" + ("" if way else " (no known path: it may not be a direct neighbour)"))
+            return {"kind": "trace", "plan": path, "path": [{"hash": h.get("hash"), "snr": h.get("snr")}
+                                                            for h in (res.payload or {}).get("path") or []]}
+        raise ValueError(what)
+
+    async def discover(self, wait_s: float = 12.0) -> list[dict]:
+        """Mesh 2: who hears me (OnAir's MeshCore discover idea). The node
+        sends one zero-hop discover request; every neighbour that hears it
+        answers with its key, its type and how well it heard us."""
+        import random
+        from meshcore import EventType
+        if self.mc is None:
+            raise RuntimeError("the MeshCore node is not connected")
+        tag = random.randint(1, 0xFFFFFFFF)
+        want = tag.to_bytes(4, "little").hex()
+        found: dict[str, dict] = {}
+
+        async def on_reply(event):
+            p = event.payload or {}
+            if str(p.get("tag")) != want or not p.get("pubkey"):
+                return
+            found[p["pubkey"]] = {"public_key": p["pubkey"], "role": lorasniff_role(p.get("node_type")),
+                                  "snr_there": p.get("SNR_in"), "snr_here": p.get("SNR"), "rssi_here": p.get("RSSI")}
+
+        sub = self.mc.subscribe(EventType.DISCOVER_RESPONSE, on_reply)
+        try:
+            # all node types: companions, repeaters, room servers, sensors
+            ev = await self.mc.commands.send_node_discover_req(0x1E, prefix_only=False, tag=tag)
+            if ev is None or ev.type == EventType.ERROR:
+                raise RuntimeError("the node did not send the discover request (firmware too old?)")
+            await asyncio.sleep(wait_s)
+        finally:
+            try:
+                self.mc.unsubscribe(sub)
+            except Exception:
+                pass
+        return list(found.values())
 
     async def _on_channel_msg(self, event) -> None:
         p = event.payload or {}
@@ -636,6 +793,8 @@ class SnifferSource:
             from . import lorasniff, meshnodes
             if net in (NETWORK_MESHTASTIC, NETWORK_MESHCORE):
                 meshnodes.BOOK.count_packet(net, rssi=rssi, snr=snr)
+                from . import meshpackets
+                meshpackets.LOG.add_raw(net, data, rssi, snr, self.where, channels=self.mt.channels)
             if net == NETWORK_MESHTASTIC:
                 meshnodes.BOOK.note(self.mt.node(data), rssi, snr)
             elif net == NETWORK_MESHCORE:
@@ -912,6 +1071,22 @@ class MeshLogManager:
         if any(v.get("kind") == "hackrf" for v in sdr.STATUS.values()):
             errors.append("sending through the HackRF needs its LoRa modulator, which is not built yet")
         raise RuntimeError("; ".join(errors) or "no LoRa board, node or HackRF connected to send with")
+
+    async def ask(self, network: str, node: str, what: str, role: str = "", public_key: str = "") -> dict:
+        """Mesh 2: one question to one node through the own node."""
+        src = self._sources.get(network)
+        if src is None or not getattr(src, "alive", False):
+            raise RuntimeError(f"needs your own {'Meshtastic' if network == NETWORK_MESHTASTIC else 'MeshCore'} node "
+                               "connected (Node connection on the Mesh page)")
+        if network == NETWORK_MESHCORE:
+            return await src.ask(public_key or node, what, role)
+        return await src.ask(node, what)
+
+    async def discover(self) -> list[dict]:
+        src = self._sources.get(NETWORK_MESHCORE)
+        if src is None or not getattr(src, "alive", False):
+            raise RuntimeError("needs your own MeshCore node connected (Node connection on the Mesh page)")
+        return await src.discover()
 
     async def _drain(self) -> None:
         while True:

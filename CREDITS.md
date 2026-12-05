@@ -649,3 +649,27 @@ Encrypted payloads are left alone.
 ### Ears page (2026-11-26)
 
 Own idea: the /ears page compares what the extra ears hear with BlueWatch's own radio (devices only an ear hears, which listener is nearer). No outside code or data.
+
+## Mesh 2 trial: health, status lights, echoes, packets, asking a node (2026-12-02)
+
+- **MeshEye** (MalinchevART/MeshEye, GPL-3.0): ideas only, no code. The
+  ideas are a "network health" panel with explained numbers, status lights
+  per node, the same packet heard by several radios, a live packet
+  analyser, and requests to a node (traceroute, position, telemetry,
+  repeater status). The way they are built here is our own: lights compare
+  each node with its own usual gap between visits, and health compares the
+  last hour with the day before. Code in `bluewatch/meshpackets.py` and
+  `webapp/mesh_template.py`.
+- **live-mesh-map-world** (sauveteur71, GPL-3.0): ideas only. The 24-hour
+  replay (in the Mesh page's node radar) and alert sectors (our zone watch
+  on nodes that moved).
+
+## OnAir 4.9 review (2026-12-02)
+
+- **OnAir** (adswill/OnAir, GPL-3.0 with an attribution term): ideas only,
+  no code. From its 4.9 release: raw advertising data shown as hex when
+  nothing decodes it (our Device Details "Raw advertising data"); KeeLoq,
+  Somfy RTS and Security+ rolling-code remotes (we name rtl_433's own
+  decodes as remotes); Meshtastic reactions (tapbacks) marked in the chat;
+  MeshCore node discover ("Who hears me" on the Mesh page, through the meshcore
+  library's own discover request).
