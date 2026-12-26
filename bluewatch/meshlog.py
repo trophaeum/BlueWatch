@@ -17,6 +17,9 @@ channel (never direct messages):
   MeshCore examples/companion_radio/MyMesh.cpp PUBLIC_GROUP_PSK) and
   "#hashtag" channels, whose key is the first 16 bytes of SHA-256 of the name
   and so known to anyone.
+- Private channels: only those the operator adds on the Mesh page with
+  their key (a channel they are a member of). The key is kept in the
+  settings table and never sent back to the browser.
 
 Both client libraries are optional (pip install bluewatch[mesh]):
 `meshtastic` (GPL-3.0, separate package, only imported when a Meshtastic
@@ -420,8 +423,10 @@ class MeshtasticSource:
 
 
 class MeshCoreSource:
-    def __init__(self, kind: str, where: str, port: int, queue: "asyncio.Queue[MeshMessage]"):
+    def __init__(self, kind: str, where: str, port: int, queue: "asyncio.Queue[MeshMessage]",
+                 hashtags=(), private=()):
         self.kind, self.where, self.port, self.queue = kind, where, port, queue
+        self.hashtags, self.private = tuple(hashtags), tuple(private)
         self.mc = None
         self.public: dict[int, str] = {}
         self._contacts_task: Optional[asyncio.Task] = None
@@ -446,7 +451,8 @@ class MeshCoreSource:
         meshnodes.BOOK.count_packet(NETWORK_MESHCORE, rssi=p.get("rssi"), snr=p.get("snr"))
         try:
             from . import meshpackets
-            meshpackets.LOG.add_raw(NETWORK_MESHCORE, raw, p.get("rssi"), p.get("snr"), "MeshCore node")
+            meshpackets.LOG.add_raw(NETWORK_MESHCORE, raw, p.get("rssi"), p.get("snr"), "MeshCore node",
+                                    mc_channels=self._decoder.channels if self._decoder is not None else None)
         except Exception as e:
             logger.debug(f"Mesh 2 packets: {e}")
         try:
@@ -457,11 +463,16 @@ class MeshCoreSource:
                 sender = advert["node"] if advert else None
                 meshnodes.BOOK.path_links(NETWORK_MESHCORE, ["#" + h for h in flood], sender, snr=p.get("snr"))
                 if self._decoder is not None and not advert:
-                    msg = self._decoder.decode(raw)
+                    msg = self._decoder.decode(raw, p.get("rssi"), p.get("snr"))
                     if msg is not None:
                         self._paths[(msg.sender_name or "", msg.text)] = ",".join(flood)
                         while len(self._paths) > 200:
                             self._paths.pop(next(iter(self._paths)))
+                        if msg.channel not in self.public.values():
+                            # A private channel or #hashtag set up here but
+                            # not on the node: read from the RX log instead.
+                            msg.path = self._paths.pop((msg.sender_name or "", msg.text), None)
+                            self.queue.put_nowait(msg)
         except Exception as e:
             logger.debug(f"Mesh nodes: MeshCore packet skipped: {e}")
 
@@ -513,15 +524,18 @@ class MeshCoreSource:
             if ev is None or ev.type != EventType.CHANNEL_INFO:
                 continue
             name = (ev.payload or {}).get("channel_name") or ""
-            if name and meshcore_channel_is_public(name, (ev.payload or {}).get("channel_secret")):
+            secret = bytes((ev.payload or {}).get("channel_secret") or b"")
+            if name and (meshcore_channel_is_public(name, secret)
+                         or any(secret == key for _, key in self.private)):
                 self.public[idx] = name
         from .lorasniff import MeshCoreDecoder
-        self._decoder = MeshCoreDecoder([n for n in self.public.values() if n.startswith("#")])
+        tags = [n for n in self.public.values() if n.startswith("#")]
+        self._decoder = MeshCoreDecoder(tags + [t for t in self.hashtags if t not in tags], self.private)
         self.mc.subscribe(EventType.CHANNEL_MSG_RECV, self._on_channel_msg)
         self.mc.subscribe(EventType.RX_LOG_DATA, self._on_rx_log)
         await self.mc.start_auto_message_fetching()
         self._contacts_task = asyncio.create_task(self._contacts_loop())
-        logger.info(f"Mesh log: MeshCore connected ({self.where}), public channels: {self.public or 'none'}")
+        logger.info(f"Mesh log: MeshCore connected ({self.where}), channels: {self.public or 'none'}")
 
     async def send(self, channel: str, text: str) -> str:
         idx = next((i for i, n in self.public.items() if n == channel), None)
@@ -570,6 +584,17 @@ class MeshCoreSource:
             if res is None and role in ("repeater", "room server"):
                 await self.mc.commands.send_login_sync(contact, "", min_timeout=8)
                 res = await self.mc.commands.req_status_sync(contact, min_timeout=8)
+            if res is None and role in ("repeater", "room server"):
+                # wadamesh beta_109: a repeater with no guest access never
+                # answers; a trace needs no login, so try that instead.
+                try:
+                    tr = await self.ask(public_key, "trace", role)
+                except Exception:
+                    raise RuntimeError("no answer to status (it may need a login with a password), "
+                                       "and no answer to a trace either")
+                tr["note"] = ("No status answer: the node may refuse guest logins. "
+                              "Traced it instead, which needs no login.")
+                return tr
             if res is None:
                 raise RuntimeError("no answer (it may need a login with a password)")
             return {"kind": "status", "values": {k: v for k, v in res.items()
@@ -681,11 +706,13 @@ class SnifferSource:
     TCP: JSON lines with raw packets, decrypted here with public keys only
     (lorasniff.py)."""
 
-    def __init__(self, kind: str, where: str, port: int, queue: "asyncio.Queue[MeshMessage]", hashtags=()):
+    def __init__(self, kind: str, where: str, port: int, queue: "asyncio.Queue[MeshMessage]", hashtags=(),
+                 mt_private=(), mc_private=()):
         from . import lorasniff
         self.kind, self.where, self.port, self.queue = kind, where, port, queue
-        self.mt = lorasniff.MeshtasticDecoder()
-        self.mc = lorasniff.MeshCoreDecoder(hashtags)
+        self.mt = lorasniff.MeshtasticDecoder(private=mt_private)
+        self.mc = lorasniff.MeshCoreDecoder(hashtags, mc_private)
+        self.mt_private, self.mc_private = tuple(mt_private), tuple(mc_private)
         from . import lorawan
         self.lorawan = lorawan.OperatorWatch()
         self.net: Optional[str] = None
@@ -743,6 +770,10 @@ class SnifferSource:
         elif self._serial is not None:
             await asyncio.to_thread(self._serial.write, b"info\n")
         self.public = {0: "Meshtastic default-key channels", 1: "MeshCore Public and #hashtags"}
+        if mt_private := [n for n, _ in self.mt_private]:
+            self.public[2] = "Meshtastic " + ", ".join(mt_private)
+        if mc_private := [n for n, _ in self.mc_private]:
+            self.public[3] = "MeshCore " + ", ".join(mc_private)
 
     def handle_line(self, raw: bytes) -> None:
         import json
@@ -794,7 +825,8 @@ class SnifferSource:
             if net in (NETWORK_MESHTASTIC, NETWORK_MESHCORE):
                 meshnodes.BOOK.count_packet(net, rssi=rssi, snr=snr)
                 from . import meshpackets
-                meshpackets.LOG.add_raw(net, data, rssi, snr, self.where, channels=self.mt.channels)
+                meshpackets.LOG.add_raw(net, data, rssi, snr, self.where, channels=self.mt.channels,
+                                        mc_channels=self.mc.channels)
             if net == NETWORK_MESHTASTIC:
                 meshnodes.BOOK.note(self.mt.node(data), rssi, snr)
             elif net == NETWORK_MESHCORE:
@@ -913,14 +945,18 @@ class MeshLogManager:
         # counted on the stored row instead of being stored twice.
         self._recent: dict[tuple, tuple[float, Optional[int]]] = {}
         self._hashtags: tuple = ()
+        self._private: tuple = ()   # (network, name, key bytes), from the settings
         self.status = STATUS
 
     def _make(self, key: str, kind: str, where: str, port: int, loop):
         if key == NETWORK_MESHTASTIC:
             return MeshtasticSource(kind, where, port, self._queue, loop)
+        def mine(net):
+            return [(n, k) for x, n, k in self._private if x == net]
         if key == NETWORK_MESHCORE:
-            return MeshCoreSource(kind, where, port, self._queue)
-        return SnifferSource(kind, where, port, self._queue, self._hashtags)
+            return MeshCoreSource(kind, where, port, self._queue, self._hashtags, mine(NETWORK_MESHCORE))
+        return SnifferSource(kind, where, port, self._queue, self._hashtags,
+                             mine(NETWORK_MESHTASTIC), mine(NETWORK_MESHCORE))
 
     async def _ensure(self, key: str, target: str) -> None:
         loop = asyncio.get_running_loop()
@@ -976,7 +1012,7 @@ class MeshLogManager:
             return
         names = ", ".join(src.public.values()) or "none found"
         me = getattr(src, "node_name", None)
-        self.status[key] = f"connected{' as ' + me if me else ''}, public channels: {names}"
+        self.status[key] = f"connected{' as ' + me if me else ''}, channels: {names}"
 
     def _seen(self, msg: MeshMessage) -> Optional[tuple]:
         """The board entry for a message already stored, else None."""
@@ -1120,10 +1156,14 @@ class MeshLogManager:
                 try:
                     t = await self._get_targets()
                     hashtags = tuple(t.get("hashtags") or ())
-                    if hashtags != self._hashtags:
-                        # New hashtag list: sniffers restart with the new keys.
-                        self._hashtags = hashtags
-                        for key in [k for k in self._sources if k.startswith("sniffer ")]:
+                    from .lorasniff import private_channels
+                    private = tuple((net, n, k) for net in (NETWORK_MESHTASTIC, NETWORK_MESHCORE)
+                                    for n, k in private_channels(t.get("private"), net))
+                    if hashtags != self._hashtags or private != self._private:
+                        # New channel keys: sniffers and the MeshCore node
+                        # restart with them.
+                        self._hashtags, self._private = hashtags, private
+                        for key in [k for k in self._sources if k.startswith("sniffer ") or k == NETWORK_MESHCORE]:
                             await self._sources.pop(key).stop()
                     await self._ensure(NETWORK_MESHTASTIC, t.get("meshtastic") or "")
                     await self._ensure(NETWORK_MESHCORE, t.get("meshcore") or "")

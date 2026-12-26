@@ -301,6 +301,11 @@ as a reduced-fidelity version (BlueWatch has no raw 802.11 frame access via
 matching only); no AntiHunter code was read or copied, to stay clear of its
 copyleft/network-disclosure terms.
 
+Rotating BLE resolvable private addresses (first byte 0x40-0x7F) are linked
+too, from [@sbsecops](https://github.com/sbsecops)'s pull request
+[#13](https://github.com/PolarPatch/BlueWatch/pull/13): `db._is_ble_rpa()`
+and its tests. We added the check that skips a prefix assigned to a maker.
+
 ## Camera vendors
 
 The camera vendor names in `VENDOR_PATTERNS` (Verkada, Axis, Hikvision, Reolink,
@@ -597,6 +602,13 @@ copied.
   (MIT: telemetry per node), and wadamesh beta_107 (favourite nodes). Map
   tiles &copy; [OpenStreetMap](https://www.openstreetmap.org/copyright)
   contributors.
+  Routing views on the Mesh page (`meshroutes.py`, review 2026-12-07), ideas only
+  from wadamesh beta_109 to beta_112, own code: route flaps, hash clashes,
+  home repeaters, mesh depth, backbone, flooders and message paths (after
+  the Route Flap, Hash Clashes, Home Reps, Mesh Depth, Backbone, Flooders
+  and Msg Paths apps by thepacket), a repeater check (after Rep Check), a
+  trace when a repeater refuses a guest login for status (beta_109, #780),
+  and a region scope of 0 read as an unscoped flood (beta_111).
   The second round on Mesh 2 (coverage by direction from nodes heard
   directly, records, busiest relays, signal against distance, the week grid,
   new nodes per day and position trails of moving nodes) is our own ideas
@@ -673,3 +685,19 @@ Own idea: the /ears page compares what the extra ears hear with BlueWatch's own 
   decodes as remotes); Meshtastic reactions (tapbacks) marked in the chat;
   MeshCore node discover ("Who hears me" on the Mesh page, through the meshcore
   library's own discover request).
+
+## Review pass 2026-12-20 (Fieldwatch 1.2.3-1.2.7, catalogs 119-170)
+
+- [OffGridPete/Fieldwatch](https://github.com/OffGridPete/Fieldwatch) (MIT):
+  about 180 new signatures from catalogs 119-170: product names (OBD readers,
+  scooters, eQ-3 thermostats, Hue, Shelly BLU, Marshall, Jabra, Canon cameras,
+  hearing aids and more), 25 company IDs checked against the SIG list
+  (Airthings, Huami, Nanoleaf, Teltonika EYE, WS Audiology, ...), service
+  UUIDs (Hearing Access, Hue, Sesame, Hörmann, Improv Wi-Fi, Bluetooth mesh
+  provisioning) and Wi-Fi network names (cameras, dashcams, printers, Windows
+  PC hotspots, Teltonika routers, home gear). From its 1.2.6-1.2.7 releases,
+  as ideas: aftermarket BLE tyre sensors decoded (`sensordecode.decode_tpms`,
+  layout as in the MIT tpms_ble decoder), the Battery Service level, access
+  points with the same name folded into one row, beacon details (WPS maker and
+  model, BSS Load, EasyMesh backhaul, Reduced Neighbor Report), Mute for one
+  device, "Longest heard" sorting and exports that leave out chosen categories.

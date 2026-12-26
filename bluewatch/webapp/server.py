@@ -10,6 +10,7 @@ import logging
 import math
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -392,6 +393,9 @@ class WebServer:
         self.app.router.add_get("/api/mesh2/replay", self.api_mesh2_replay)
         self.app.router.add_get("/api/mesh2/movers", self.api_mesh2_movers)
         self.app.router.add_post("/api/mesh2/discover", self.api_mesh2_discover)
+        self.app.router.add_get("/api/mesh2/routing", self.api_mesh2_routing)
+        self.app.router.add_get("/api/mesh2/repcheck", self.api_mesh2_repcheck)
+        self.app.router.add_post("/api/mesh2/repcheck", self.api_mesh2_repcheck_start)
         self.app.router.add_get("/ears", self.ears_page)
         self.app.router.add_get("/api/ears-report", self.api_ears_report)
         self.app.router.add_get("/mesh2/feed.xml", self.mesh2_feed)
@@ -724,6 +728,13 @@ class WebServer:
 
         groups = await db.get_groups()
         group_lookup = {g.id: g for g in groups}
+
+        # Leave out chosen categories and their subcategories (your own gear,
+        # Fieldwatch's "exports without Mine").
+        skip = {int(x) for x in str(params.get("exclude_groups") or "").split(",") if x.strip().isdigit()}
+        if skip:
+            skip |= {g.id for g in groups if g.parent_id in skip}
+            devices = [d for d in devices if d.group_id not in skip]
 
         export_format = "json" if str(params.get("format", "csv")).lower() == "json" else "csv"
 
@@ -2110,6 +2121,84 @@ class WebServer:
         found.sort(key=lambda f: -(f.get("snr_there") if isinstance(f.get("snr_there"), (int, float)) else -99))
         return json_response({"ok": True, "nodes": found})
 
+    async def api_mesh2_routing(self, request: web.Request) -> web.Response:
+        """Routing views (meshroutes.py): flaps, depth, backbone, flooders,
+        message paths, home repeaters and hash clashes. window: seconds for
+        backbone and flooders (5 min to 24 h)."""
+        from .. import meshnodes, meshroutes
+        try:
+            window = min(max(int(request.query.get("window", 3600)), 300), 86400)
+        except ValueError:
+            window = 3600
+        return json_response(meshroutes.summary(meshroutes.LOG.rows(), meshnodes.BOOK.rows(), window_s=window))
+
+    async def api_mesh2_repcheck(self, request: web.Request) -> web.Response:
+        return json_response(getattr(self, "_repcheck", None) or {"running": False, "total": 0, "rows": []})
+
+    async def api_mesh2_repcheck_start(self, request: web.Request) -> web.Response:
+        """Repeater check (wadamesh's Rep Check idea): a trace to each
+        MeshCore repeater heard in the last 3 days, one after another, each
+        under the airtime budget. Up to 12. Optional {nodes: [...]}."""
+        from .. import meshnodes, meshtx
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if meshlog.MANAGER is None:
+            return json_response({"error": "The mesh log is not running"}, status=503)
+        if (getattr(self, "_repcheck", None) or {}).get("running"):
+            return json_response({"error": "A repeater check is already running"}, status=429)
+        cut = (datetime.now() - timedelta(days=3)).isoformat()
+        reps = [r for r in meshnodes.BOOK.rows(meshlog.NETWORK_MESHCORE)
+                if r.get("role") == "repeater" and r.get("public_key") and (r.get("last_seen") or "") >= cut]
+        want = data.get("nodes") if isinstance(data, dict) else None
+        if isinstance(want, list) and want:
+            reps = [r for r in reps if r.get("node") in {str(x) for x in want}]
+        reps.sort(key=lambda r: r.get("last_seen") or "", reverse=True)
+        reps = reps[:12]
+        if not reps:
+            return json_response({"error": "No MeshCore repeater heard in the last 3 days"}, status=404)
+        state = self._repcheck = {"running": True, "started": time.time(), "total": len(reps), "rows": []}
+        cfg = await db.get_mesh_config()
+        radio = meshtx.radio_settings(cfg).get(meshlog.NETWORK_MESHCORE)
+        ms = 2 * meshtx.airtime_ms(40, radio) if radio else 1000
+        if not hasattr(self, "_tx_budget"):
+            self._tx_budget = meshtx.TxBudget(10.0)
+
+        async def run():
+            try:
+                for r in reps:
+                    row = {"node": r["node"], "name": r.get("name"), "ok": False}
+                    for _ in range(60):
+                        if not self._tx_budget.check(ms) and not getattr(self, "_mesh2_asking", False):
+                            break
+                        await asyncio.sleep(2)
+                    else:
+                        row["error"] = "the airtime budget did not allow it"
+                        state["rows"].append(row)
+                        continue
+                    self._mesh2_asking = True
+                    self._tx_budget.spend(ms)
+                    t0 = time.monotonic()
+                    try:
+                        a = await meshlog.MANAGER.ask(meshlog.NETWORK_MESHCORE, r["node"], "trace",
+                                                      r.get("role") or "", r.get("public_key") or "")
+                        path, plan = a.get("path") or [], a.get("plan") or []
+                        way = (len(plan) - 1) // 2
+                        row.update(ok=True, rtt_ms=round((time.monotonic() - t0) * 1000), hops=way + 1,
+                                   at_target=path[way].get("snr") if len(path) > way else None,
+                                   back_here=path[-1].get("snr") if path else None, path=path)
+                    except Exception as e:
+                        row["error"] = str(e) or type(e).__name__
+                    finally:
+                        self._mesh2_asking = False
+                    state["rows"].append(row)
+            finally:
+                state["running"] = False
+
+        asyncio.create_task(run())
+        return json_response({"ok": True, "total": len(reps)})
+
     async def api_mesh2_ask(self, request: web.Request) -> web.Response:
         """Ask one node through the own node: {network, node, what}. what is
         trace, position or telemetry (Meshtastic) or status, telemetry or
@@ -2190,7 +2279,7 @@ class WebServer:
                             await self._mesh_favorites(),
                             positions=await db.get_mesh_positions(datetime.now() - timedelta(days=7)))
         out["own_name"] = await self._mesh_own_name()
-        out["alerts"] = {k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back")}
+        out["alerts"] = {k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back", "msg")}
         return json_response(out)
 
     async def api_mesh2_node(self, request: web.Request) -> web.Response:
@@ -2218,16 +2307,16 @@ class WebServer:
         return json_response({"ok": True, "favorites": sorted(favs)})
 
     async def api_mesh2_alerts(self, request: web.Request) -> web.Response:
-        """Mesh node alerts (ntfy): {"new": bool, "back": bool}."""
+        """Mesh alerts (ntfy): {"new": bool, "back": bool, "msg": bool}."""
         if request.method == "POST":
             try:
                 body = await request.json()
             except Exception:
                 raise web.HTTPBadRequest(text="JSON body expected")
-            for k in ("new", "back"):
+            for k in ("new", "back", "msg"):
                 if k in body:
                     await db.set_setting(f"mesh_alert_{k}", "1" if body[k] else "0")
-        return json_response({k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back")})
+        return json_response({k: (await db.get_raw_setting(f"mesh_alert_{k}")) == "1" for k in ("new", "back", "msg")})
 
     async def mesh2_feed(self, request: web.Request) -> web.Response:
         """RSS 2.0: new mesh nodes and public messages (needs a login, like
@@ -2277,7 +2366,39 @@ class WebServer:
         return json_response({"nodes": rows[:2000], "total": len(rows)})
 
     async def api_get_mesh_settings(self, request: web.Request) -> web.Response:
-        return json_response(await db.get_mesh_settings())
+        out = await db.get_mesh_settings()
+        # The keys stay on the server: the browser gets "(saved)" instead.
+        out["private"] = [f"{'mt' if e.get('network') == meshlog.NETWORK_MESHTASTIC else 'mc'} {e.get('name')} (saved)"
+                          for e in out.get("private") or []]
+        return json_response(out)
+
+    @staticmethod
+    def _private_channels(lines, saved: list) -> list:
+        """Mesh settings: one private channel per line, "mc|mt name key";
+        key "(saved)" keeps the stored one. Raises ValueError on a bad line."""
+        from .. import lorasniff
+        if isinstance(lines, str):
+            lines = lines.splitlines()
+        out = []
+        for line in lines or []:
+            line = str(line).strip()
+            if not line:
+                continue
+            if line.endswith(" (saved)"):
+                line = line[:-len(" (saved)")] + " \0"
+            parts = line.split()
+            if len(parts) < 3 or parts[0].lower() not in ("mc", "mt", "meshcore", "meshtastic"):
+                raise ValueError(f"Private channel: write \"mc|mt name key\", not: {line[:60]}")
+            net = meshlog.NETWORK_MESHTASTIC if parts[0].lower() in ("mt", "meshtastic") else meshlog.NETWORK_MESHCORE
+            name, key = " ".join(parts[1:-1])[:40], parts[-1]
+            if key == "\0":
+                old = next((e for e in saved if e.get("network") == net and e.get("name") == name), None)
+                if old is None:
+                    raise ValueError(f"Private channel {name}: no saved key, type it in")
+                key = str(old.get("key") or "")
+            lorasniff.parse_channel_key(key, (16, 32) if net == meshlog.NETWORK_MESHTASTIC else (16,))
+            out.append({"network": net, "name": name, "key": key})
+        return out
 
     async def api_set_mesh_settings(self, request: web.Request) -> web.Response:
         try:
@@ -2292,9 +2413,13 @@ class WebServer:
                 value = value.strip()
                 if value and meshlog.parse_target(value, 1) is None:
                     return json_response({"error": f"Not a serial port or tcp:host[:port]: {value}"}, status=400)
+            private = None
+            if "private" in data:
+                saved = (await db.get_mesh_settings()).get("private") or []
+                private = self._private_channels(data.get("private"), saved)
             await db.set_mesh_settings(str(data.get("meshtastic") or ""), str(data.get("meshcore") or ""),
                                        int(data.get("keep_days", db.MESH_KEEP_DAYS_DEFAULT)),
-                                       sniffers, hashtags)
+                                       sniffers, hashtags, private)
             return json_response({"status": "ok"})
         except (ValueError, TypeError) as e:
             return json_response({"error": str(e)}, status=400)
@@ -2524,9 +2649,14 @@ class WebServer:
 
     async def api_mesh_day(self, request: web.Request) -> web.Response:
         """The Mesh page's day ring: messages, companions, repeaters and other
-        nodes heard and packets, by hour for 24 h, with the 7 days before."""
+        nodes heard and packets, by hour for 24 h, with the 7 days before.
+        back: 0 to 6, whole days back (the archive arrows in the ring)."""
         from .. import meshactivity, meshnodes
-        now = datetime.now()
+        try:
+            back = min(max(int(request.query.get("back", 0)), 0), 6)
+        except ValueError:
+            back = 0
+        now = datetime.now() - timedelta(days=back)
         activity = await db.get_mesh_activity(now - timedelta(days=8))
         return json_response(meshactivity.day(activity, meshnodes.BOOK.rows(), now))
 

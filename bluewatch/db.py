@@ -988,6 +988,58 @@ def _is_randomized_mac(mac: str) -> bool:
     return parts[0][1].lower() in _RANDOMIZED_SECOND_NIBBLES
 
 
+def _is_ble_rpa(mac: str) -> bool:
+    """BLE resolvable private address: the top two bits of the first octet
+    are 01 (0x40-0x7F). BLE marks a random address by its address type, not
+    by the locally-administered bit _is_randomized_mac checks, so rotating
+    devices (an LG soundbar hourly, a nameless Nest Hub every 15 min) were
+    never linked to an identity. From PR #13 by sbsecops."""
+    parts = mac.split(":")
+    if len(parts) != 6 or any(len(p) != 2 for p in parts):
+        return False
+    try:
+        return (int(parts[0], 16) & 0xC0) == 0x40
+    except ValueError:
+        return False
+
+
+_OUI_PREFIXES: Optional[frozenset] = None
+_OUI_LOADED_AT = 0.0
+
+
+def _known_oui(mac: str) -> bool:
+    """True when the MAC's first three bytes are assigned to a maker in the
+    vendor lists the scanner keeps in DATA_DIR (IEEE via mac_vendor_lookup,
+    maclookup.app). Reloaded at most once a day; no lists = nothing known."""
+    global _OUI_PREFIXES, _OUI_LOADED_AT
+    if _OUI_PREFIXES is None or time.time() - _OUI_LOADED_AT > 86400:
+        from .config import DATA_DIR
+        found = set()
+        for name in ("mac-vendors.txt", "mac-vendors-maclookup.csv"):
+            try:
+                with open(DATA_DIR / name, encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        m = re.match(r"\s*([0-9A-Fa-f]{2})[:\-]?([0-9A-Fa-f]{2})[:\-]?([0-9A-Fa-f]{2})", line)
+                        if m:
+                            found.add("".join(m.groups()).upper())
+            except OSError:
+                continue
+        _OUI_PREFIXES, _OUI_LOADED_AT = frozenset(found), time.time()
+    return mac.replace(":", "").replace("-", "")[:6].upper() in _OUI_PREFIXES
+
+
+def _is_rotating(mac: str, bt_type: Optional[str] = "ble") -> bool:
+    """A MAC that may be one rotation of a device, for identity linking only
+    (never for hiding devices). A BLE RPA counts unless its first three
+    bytes are assigned to a maker: fixed addresses (Apple and others) also
+    start with 0x40-0x7F, and two different "iPhone"s must not be merged by
+    name. The stored vendor column is no guide here: it is also filled from
+    the advert's company ID."""
+    if _is_randomized_mac(mac):
+        return True
+    return (bt_type or "ble") == "ble" and _is_ble_rpa(mac) and not _known_oui(mac)
+
+
 def _randomized_mac_sql(column: str) -> str:
     """SQL expression for locally-administered (randomized) MAC addresses."""
     nibbles = ", ".join(f"'{n}'" for n in _RANDOMIZED_SECOND_NIBBLES)
@@ -1150,6 +1202,8 @@ _DEVICE_SORT_MAP = {
     "sightings": "d.total_sightings",
     "last_seen": "COALESCE(d.last_seen, '')",
     "first_seen": "COALESCE(d.first_seen, '')",
+    # Known the longest: first to last seen (Fieldwatch's "Longest heard").
+    "longest": "COALESCE(julianday(substr(d.last_seen, 1, 19)) - julianday(substr(d.first_seen, 1, 19)), -1)",
     "rssi": "(SELECT s.rssi FROM sightings s WHERE s.mac = d.mac ORDER BY s.timestamp DESC LIMIT 1)",
     "group": "COALESCE(g.name, '')",
 }
@@ -2031,7 +2085,10 @@ async def upsert_device(
                     (irk_identity_id, mac),
                 )
                 linked = True
-            elif friendly_name and _is_randomized_mac(mac):
+            elif friendly_name and (_is_rotating(mac, bt_type) or bt_type == "wifi"):
+                # Wi-Fi: access points with the same network name (2.4 and
+                # 5 GHz radios in one box, mesh nodes) fold into one row
+                # (Fieldwatch 1.2.7's folded access point list).
                 # Auto-attach to an existing identity: a brand-new randomized-MAC
                 # device that advertises a name already clustered under an
                 # identity is, in all likelihood, that same physical device
@@ -2062,12 +2119,13 @@ async def upsert_device(
                     # from the second sighting onward instead of requiring
                     # a manual merge every time.
                     async with db.execute(
-                        "SELECT mac FROM devices WHERE friendly_name = ? COLLATE NOCASE "
+                        "SELECT mac, bt_type FROM devices WHERE friendly_name = ? COLLATE NOCASE "
                         "AND mac != ? AND identity_id IS NULL LIMIT 1",
                         (friendly_name, mac),
                     ) as cursor:
                         sibling_row = await cursor.fetchone()
-                    if sibling_row and _is_randomized_mac(sibling_row["mac"]):
+                    if sibling_row and (_is_rotating(sibling_row["mac"], sibling_row["bt_type"])
+                                        or bt_type == sibling_row["bt_type"] == "wifi"):
                         cursor = await db.execute(
                             "INSERT INTO identities (name) VALUES (?)", (friendly_name,)
                         )
@@ -2078,7 +2136,7 @@ async def upsert_device(
                         )
                         linked = True
 
-            if not linked and _is_randomized_mac(mac):
+            if not linked and _is_rotating(mac, bt_type):
                 # Nameless-device fallback, inspired by AntiHunter's
                 # randomized-MAC behavioral correlation: no name to match a
                 # rotation by, so try the shape of the advertisement itself
@@ -2105,7 +2163,7 @@ async def upsert_device(
                     grace = (now - timedelta(seconds=10)).isoformat()
                     async with db.execute(
                         """
-                        SELECT mac, identity_id, last_seen FROM devices
+                        SELECT mac, identity_id, last_seen, bt_type FROM devices
                         WHERE mac != ?
                           AND last_seen >= ? AND last_seen <= ?
                         ORDER BY last_seen DESC
@@ -2116,7 +2174,7 @@ async def upsert_device(
                         candidates = await cursor.fetchall()
                     same_fp = []
                     for cand in candidates:
-                        if not _is_randomized_mac(cand["mac"]):
+                        if not _is_rotating(cand["mac"], cand["bt_type"]):
                             continue
                         async with db.execute(
                             "SELECT service_uuids, manufacturer_data, service_data, appearance FROM devices WHERE mac = ?",
@@ -3391,7 +3449,7 @@ async def get_mesh_settings() -> dict:
     async with _connect() as db:
         async with db.execute(
             "SELECT key, value FROM settings WHERE key IN "
-            "('mesh_meshtastic', 'mesh_meshcore', 'mesh_keep_days', 'mesh_sniffers', 'mesh_hashtags')"
+            "('mesh_meshtastic', 'mesh_meshcore', 'mesh_keep_days', 'mesh_sniffers', 'mesh_hashtags', 'mesh_private')"
         ) as cursor:
             values = {k: v for k, v in await cursor.fetchall()}
     try:
@@ -3406,7 +3464,18 @@ async def get_mesh_settings() -> dict:
         "sniffers": [x for x in (values.get("mesh_sniffers") or "").splitlines() if x.strip()],
         # MeshCore #hashtag channels to decrypt besides Public.
         "hashtags": [x for x in (values.get("mesh_hashtags") or "").split() if x.strip()],
+        # Private channels the operator is a member of: [{network, name,
+        # key}], key in base64 or hex. Never sent to the browser.
+        "private": _json_list(values.get("mesh_private")),
     }
+
+
+def _json_list(raw) -> list:
+    try:
+        value = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
 
 
 async def get_mesh_config() -> dict:
@@ -3449,7 +3518,10 @@ async def _mesh_radio_commands() -> list[str]:
 
 
 async def set_mesh_settings(meshtastic: str, meshcore: str, keep_days: int,
-                            sniffers: Optional[list] = None, hashtags: Optional[list] = None) -> None:
+                            sniffers: Optional[list] = None, hashtags: Optional[list] = None,
+                            private: Optional[list] = None) -> None:
+    """`private`: [{network, name, key}], already checked; None keeps the
+    saved list."""
     sniffers = [str(x).strip()[:200] for x in (sniffers or []) if str(x).strip()][:4]
     tags = []
     for t in hashtags or []:
@@ -3463,7 +3535,8 @@ async def set_mesh_settings(meshtastic: str, meshcore: str, keep_days: int,
                            ("mesh_meshcore", (meshcore or "").strip()[:200]),
                            ("mesh_sniffers", "\n".join(sniffers)),
                            ("mesh_hashtags", " ".join(tags[:20])),
-                           ("mesh_keep_days", str(max(0, min(3650, int(keep_days)))))):
+                           ("mesh_keep_days", str(max(0, min(3650, int(keep_days)))))) + (
+                (("mesh_private", json.dumps(private[:10])),) if private is not None else ()):
             await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
         await db.commit()
 

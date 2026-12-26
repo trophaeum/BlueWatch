@@ -1,9 +1,10 @@
 """Decode raw LoRa packets from a receive-only sniffer (the bluewatch-lora
 firmware) into public-channel text messages, for the Mesh page.
 
-Only keys that are public by design are tried, so only public-channel
-broadcasts can ever be read; direct messages and private channels stay
-ciphertext and are dropped.
+Only keys that are public by design are tried, plus the private channel
+keys the operator types in on the Mesh page (channels they are a member
+of). Direct messages and every other private channel stay ciphertext and
+are dropped.
 
 Meshtastic (firmware src/mesh/RadioInterface.h, CryptoEngine.cpp,
 Channels.cpp; checked 2026-11-22):
@@ -45,6 +46,7 @@ payloads.md.
 from __future__ import annotations
 
 import hashlib
+import re
 import hmac
 import struct
 from typing import Optional
@@ -169,11 +171,47 @@ def meshtastic_nonce(packet_id: int, sender: int) -> bytes:
     return struct.pack("<QI", packet_id, sender) + b"\x00" * 4
 
 
+def parse_channel_key(text: str, sizes=(16,)) -> bytes:
+    """A channel key typed in by the operator: base64 (as the apps show it)
+    or hex. Raises ValueError unless it decodes to one of `sizes` bytes."""
+    import base64
+    import binascii
+    t = (text or "").strip()
+    key = None
+    if re.fullmatch(r"[0-9a-fA-F]+", t) and len(t) // 2 in sizes and len(t) % 2 == 0:
+        key = bytes.fromhex(t)
+    else:
+        try:
+            key = base64.b64decode(t + "=" * (-len(t) % 4), validate=True)
+        except (binascii.Error, ValueError):
+            key = None
+    if key is None or len(key) not in sizes:
+        raise ValueError(f"key must be {' or '.join(str(n) for n in sizes)} bytes, base64 or hex")
+    return key
+
+
+def private_channels(entries, network: str) -> list[tuple[str, bytes]]:
+    """(name, key) for the saved private channels of one network; entries
+    with a bad key are skipped."""
+    sizes = (16, 32) if network == NETWORK_MESHTASTIC else (16,)
+    out = []
+    for e in entries or ():
+        if not isinstance(e, dict) or e.get("network") != network:
+            continue
+        try:
+            out.append((str(e.get("name") or "").strip(), parse_channel_key(str(e.get("key") or ""), sizes)))
+        except ValueError:
+            continue
+    return [(n, k) for n, k in out if n]
+
+
 class MeshtasticDecoder:
     """Keeps the sender names learned from public NodeInfo packets."""
 
-    def __init__(self, extra_channel_names=()):
+    def __init__(self, extra_channel_names=(), private=()):
         self.channels = _known_meshtastic_channels(extra_channel_names)
+        for name, key in private:
+            self.channels.setdefault(meshtastic_channel_hash(name, key), []).append((name, key))
         self.names: dict[int, str] = {}
         self._seen: dict[tuple[int, int], None] = {}
 
@@ -351,7 +389,7 @@ def meshcore_hashtag_secret(name: str) -> bytes:
 
 
 class MeshCoreDecoder:
-    def __init__(self, hashtags=()):
+    def __init__(self, hashtags=(), private=()):
         self.channels: dict[int, list[tuple[str, bytes]]] = {}
         self._add("Public", MESHCORE_PUBLIC_KEY)
         for tag in hashtags:
@@ -359,55 +397,81 @@ class MeshCoreDecoder:
             if tag:
                 tag = tag if tag.startswith("#") else "#" + tag
                 self._add(tag, meshcore_hashtag_secret(tag))
+        for name, secret in private:   # the operator's own private channels
+            self._add(name, secret)
         self._seen: dict[bytes, None] = {}
 
     def _add(self, name: str, secret: bytes) -> None:
         self.channels.setdefault(hashlib.sha256(secret).digest()[0], []).append((name, secret))
 
+    def open_group(self, raw: bytes) -> Optional[tuple[str, int, bytes, bytes]]:
+        """A channel message on a known channel: (channel name, channel
+        hash, ciphertext, plain text). No dedup, no checks on the text."""
+        return meshcore_group_plain(self.channels, raw)
+
     def decode(self, raw: bytes, rssi=None, snr=None) -> Optional[MeshMessage]:
-        if len(raw) < 3:
+        opened = self.open_group(raw)
+        if opened is None:
             return None
-        header = raw[0]
-        route, ptype, ver = header & 0x03, (header >> 2) & 0x0F, header >> 6
-        if ver != 0 or ptype != MESHCORE_PAYLOAD_GRP_TXT:
+        name, chash, ct, plain = opened
+        if len(plain) < 5 or (plain[4] >> 2) != 0:
             return None
-        pos = 1
-        if route in (0, 3):
-            pos += 4
-        if pos >= len(raw):
+        if ct in self._seen:  # repeated by another node
             return None
-        path_len = raw[pos]
-        pos += 1
-        hash_size, hops = (path_len >> 6) + 1, path_len & 0x3F
-        if hash_size == 4:
+        self._seen[ct] = None
+        if len(self._seen) > 2000:
+            self._seen.pop(next(iter(self._seen)))
+        text = plain[5:].split(b"\x00", 1)[0].decode("utf-8", "replace")
+        sender, body = split_meshcore_text(text)
+        body = _clean(body)
+        if not body:
             return None
-        pos += hash_size * hops
-        payload = raw[pos:]
-        if len(payload) < 1 + 2 + 16 or (len(payload) - 3) % 16:
-            return None
-        chash, mac, ct = payload[0], payload[1:3], payload[3:]
-        for name, secret in self.channels.get(chash, []):
-            want = hmac.new(secret.ljust(32, b"\x00"), ct, hashlib.sha256).digest()[:2]
-            if not hmac.compare_digest(want, mac):
-                continue
-            d = Cipher(algorithms.AES(secret[:16]), modes.ECB()).decryptor()
-            plain = d.update(ct) + d.finalize()
-            if len(plain) < 5 or (plain[4] >> 2) != 0:
-                return None
-            if ct in self._seen:  # repeated by another node
-                return None
-            self._seen[ct] = None
-            if len(self._seen) > 2000:
-                self._seen.pop(next(iter(self._seen)))
-            text = plain[5:].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            sender, body = split_meshcore_text(text)
-            body = _clean(body)
-            if not body:
-                return None
-            return MeshMessage(network=NETWORK_MESHCORE, channel=name, channel_idx=chash, text=body,
-                               sender_name=_clean(sender) or None, rssi=rssi, snr=snr,
-                               hops=hops if route in (0, 1) else None)
+        route, hops = raw[0] & 0x03, raw[5 if (raw[0] & 0x03) in (0, 3) else 1] & 0x3F
+        return MeshMessage(network=NETWORK_MESHCORE, channel=name, channel_idx=chash, text=body,
+                           sender_name=_clean(sender) or None, rssi=rssi, snr=snr,
+                           hops=hops if route in (0, 1) else None)
+
+
+def meshcore_group_sender(channels: dict, raw: bytes) -> Optional[tuple[str, Optional[str]]]:
+    """(channel, sender name) of a MeshCore channel message on a known
+    channel, for the routing views; None when it cannot be read."""
+    opened = meshcore_group_plain(channels, raw)
+    if opened is None or len(opened[3]) < 5 or (opened[3][4] >> 2) != 0:
         return None
+    text = opened[3][5:].split(b"\x00", 1)[0].decode("utf-8", "replace")
+    sender, _body = split_meshcore_text(text)
+    return opened[0], (_clean(sender) or None)
+
+
+def meshcore_group_plain(channels: dict, raw: bytes) -> Optional[tuple[str, int, bytes, bytes]]:
+    if len(raw) < 3:
+        return None
+    header = raw[0]
+    route, ptype, ver = header & 0x03, (header >> 2) & 0x0F, header >> 6
+    if ver != 0 or ptype != MESHCORE_PAYLOAD_GRP_TXT:
+        return None
+    pos = 1
+    if route in (0, 3):
+        pos += 4
+    if pos >= len(raw):
+        return None
+    path_len = raw[pos]
+    pos += 1
+    hash_size, hops = (path_len >> 6) + 1, path_len & 0x3F
+    if hash_size == 4:
+        return None
+    pos += hash_size * hops
+    payload = raw[pos:]
+    if len(payload) < 1 + 2 + 16 or (len(payload) - 3) % 16:
+        return None
+    chash, mac, ct = payload[0], payload[1:3], payload[3:]
+    for name, secret in channels.get(chash, []):
+        want = hmac.new(secret.ljust(32, b"\x00"), ct, hashlib.sha256).digest()[:2]
+        if not hmac.compare_digest(want, mac):
+            continue
+        d = Cipher(algorithms.AES(secret[:16]), modes.ECB()).decryptor()
+        return name, chash, ct, d.update(ct) + d.finalize()
+    return None
 
 
 # --- LoRa APRS -----------------------------------------------------------------
